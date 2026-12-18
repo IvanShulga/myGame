@@ -1,0 +1,116 @@
+package com.example.mygame.model
+
+enum class FacingDirection(val sign: Float) {
+    LEFT(-1f),
+    RIGHT(1f)
+}
+
+data class DashGhost(
+    val x: Float,
+    val y: Float,
+    var alpha: Float
+)
+
+/**
+ * Modifiable gameplay statistics for the player.
+ * Separated into its own data class so future upgrade modules and clone mutations
+ * can adjust stats cleanly without altering physics code.
+ */
+data class PlayerStats(
+    var moveSpeed: Float = 380f,
+    var groundAcceleration: Float = 3200f,
+    var groundDeceleration: Float = 3800f,
+    var airAcceleration: Float = 2200f,
+    var airDeceleration: Float = 1200f,
+    var gravity: Float = 1950f,
+    var maxFallSpeed: Float = 1050f,
+    var jumpVelocity: Float = -760f,
+    var coyoteTime: Float = 0.10f,
+    var jumpBufferTime: Float = 0.10f,
+    var dropThroughDuration: Float = 0.22f,
+    var dashSpeed: Float = 940f,
+    var dashDuration: Float = 0.15f,
+    var dashCooldown: Float = 1.0f,
+    var attackCooldown: Float = 0.25f,
+    var projectileSpeed: Float = 960f,
+    var projectileDamage: Int = 20,
+    var maxHp: Int = 100
+)
+
+class Player(
+    var x: Float,
+    var y: Float,
+    val width: Float = 40f,
+    val height: Float = 64f,
+    val stats: PlayerStats = PlayerStats()
+) : Aabb {
+    var vx: Float = 0f
+    var vy: Float = 0f
+    var facing: FacingDirection = FacingDirection.RIGHT
+
+    var hp: Int = stats.maxHp
+    val maxHp: Int
+        get() = stats.maxHp
+
+    var isGrounded: Boolean = false
+    var standingOnOneWay: Boolean = false
+    var coyoteTimer: Float = 0f
+    var jumpBufferTimer: Float = 0f
+    var dropThroughTimer: Float = 0f
+
+    var isDashing: Boolean = false
+    var dashTimer: Float = 0f
+    var dashCooldownTimer: Float = 0f
+    var dashDirection: Float = 1f
+    var dashTrailTimer: Float = 0f
+    var isInvulnerable: Boolean = false
+
+    var attackCooldownTimer: Float = 0f
+    var muzzleFlashTimer: Float = 0f
+
+    val dashGhosts: MutableList<DashGhost> = mutableListOf()
+
+    override val left: Float get() = x
+    override val top: Float get() = y
+    override val right: Float get() = x + width
+    override val bottom: Float get() = y + height
+
+    val canDash: Boolean
+        get() = !isDashing && dashCooldownTimer <= 0f
+
+    val canShoot: Boolean
+        get() = attackCooldownTimer <= 0f
+
+    /**
+     * 1.0f when dash is completely ready, 0.0f right after activating dash.
+     */
+    val dashReadyRatio: Float
+        get() = if (stats.dashCooldown <= 0f) {
+            1f
+        } else {
+            1f - (dashCooldownTimer / stats.dashCooldown).coerceIn(0f, 1f)
+        }
+
+    fun resetAt(spawnX: Float, spawnY: Float) {
+        x = spawnX
+        y = spawnY
+        vx = 0f
+        vy = 0f
+        facing = FacingDirection.RIGHT
+        hp = stats.maxHp
+        isGrounded = false
+        standingOnOneWay = false
+        coyoteTimer = 0f
+        jumpBufferTimer = 0f
+        dropThroughTimer = 0f
+        isDashing = false
+        dashTimer = 0f
+        dashCooldownTimer = 0f
+        dashDirection = 1f
+        dashTrailTimer = 0f
+        isInvulnerable = false
+        attackCooldownTimer = 0f
+        muzzleFlashTimer = 0f
+        dashGhosts.clear()
+    }
+}
