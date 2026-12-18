@@ -13,8 +13,7 @@ data class DashGhost(
 
 /**
  * Modifiable gameplay statistics for the player.
- * Separated into its own data class so future upgrade modules and clone mutations
- * can adjust stats cleanly without altering physics code.
+ * Adjusted cleanly by clone mutations at run start and upgrade modules between sectors.
  */
 data class PlayerStats(
     var moveSpeed: Float = 380f,
@@ -34,6 +33,7 @@ data class PlayerStats(
     var attackCooldown: Float = 0.25f,
     var projectileSpeed: Float = 960f,
     var projectileDamage: Int = 20,
+    var projectileCount: Int = 1,
     var hurtInvulnerabilityDuration: Float = 0.80f,
     var knockbackVx: Float = 320f,
     var knockbackVy: Float = -260f,
@@ -45,7 +45,7 @@ class Player(
     var y: Float,
     val width: Float = 40f,
     val height: Float = 64f,
-    val stats: PlayerStats = PlayerStats()
+    var stats: PlayerStats = PlayerStats()
 ) : Aabb {
     var vx: Float = 0f
     var vy: Float = 0f
@@ -93,9 +93,6 @@ class Player(
     val canShoot: Boolean
         get() = attackCooldownTimer <= 0f
 
-    /**
-     * 1.0f when dash is completely ready, 0.0f right after activating dash.
-     */
     val dashReadyRatio: Float
         get() = if (stats.dashCooldown <= 0f) {
             1f
@@ -104,7 +101,7 @@ class Player(
         }
 
     /**
-     * Reposition player at the entrance of a new sector while preserving current HP.
+     * Reposition player at the entrance of a new sector while preserving current HP & stats.
      */
     fun resetForNewSector(spawnX: Float, spawnY: Float) {
         x = spawnX
@@ -130,11 +127,21 @@ class Player(
     }
 
     /**
-     * Full reset for starting a brand new run (restores full HP and clears i-frames).
+     * Full position/HP reset preserving current stats.
      */
     fun resetAt(spawnX: Float, spawnY: Float) {
         resetForNewSector(spawnX, spawnY)
         hp = stats.maxHp
         hurtInvulnTimer = 0f
+    }
+
+    /**
+     * Starts a fresh run: resets PlayerStats to base values, applies the clone's mutation,
+     * and restores full HP at the spawn point.
+     */
+    fun resetForNewRun(spawnX: Float, spawnY: Float, mutation: MutationType) {
+        stats = PlayerStats()
+        MutationCatalog.applyTo(mutation, stats)
+        resetAt(spawnX, spawnY)
     }
 }

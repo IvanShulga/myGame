@@ -25,7 +25,7 @@ class GameView @JvmOverloads constructor(
     private val viewportLock = Any()
     private val viewport = WorldViewport()
     private val touchControls = TouchControls()
-    private val gameWorld = GameWorld()
+    private val gameWorld = GameWorld(initialPhase = GamePhase.START_MENU)
     private val gameRenderer = GameRenderer()
 
     @Volatile
@@ -50,6 +50,7 @@ class GameView @JvmOverloads constructor(
         isFocusableInTouchMode = true
         keepScreenOn = true
         holder.addCallback(this)
+        touchControls.setPhase(gameWorld.state.phase)
 
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
             val cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
@@ -136,17 +137,21 @@ class GameView @JvmOverloads constructor(
         val input = touchControls.pollInputSnapshot()
         lastInput = input
         gameWorld.update(dt, input)
+        touchControls.setPhase(gameWorld.state.phase)
     }
 
     private fun onRender(canvas: Canvas) {
-        val layouts = touchControls.getButtonLayouts()
+        val phase = gameWorld.state.phase
+        val buttonLayouts = touchControls.getButtonLayouts()
+        val menuLayouts = touchControls.getMenuLayouts(phase)
         val insets = safeInsets
         synchronized(viewportLock) {
             gameRenderer.draw(
                 canvas = canvas,
                 state = gameWorld.state,
                 viewport = viewport,
-                buttonLayouts = layouts,
+                buttonLayouts = buttonLayouts,
+                menuLayouts = menuLayouts,
                 input = lastInput,
                 insets = insets
             )

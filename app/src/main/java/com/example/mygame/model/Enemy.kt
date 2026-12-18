@@ -10,7 +10,19 @@ enum class EnemyType {
     RANGED,
 
     /** Smaller, faster hunter that actively chases horizontally and leaps onto ledges. */
-    CHASER
+    CHASER,
+
+    /** Final sector boss: Warden of the Airlock ("Вартовий шлюзу") with 2 combat phases. */
+    BOSS
+}
+
+enum class BossAction {
+    IDLE_MOVE,
+    TELEGRAPH_BURST,
+    FIRING_BURST,
+    TELEGRAPH_DASH,
+    DASHING,
+    RECOVER
 }
 
 class Enemy(
@@ -45,6 +57,15 @@ class Enemy(
 
     var jumpCooldownTimer: Float = 0f
 
+    // Boss-specific combat state
+    var bossPhase: Int = 1
+    var bossAction: BossAction = BossAction.IDLE_MOVE
+    var bossStateTimer: Float = 0.9f
+    var bossBurstRemaining: Int = 0
+    var bossBurstShotTimer: Float = 0f
+    var bossDashDirection: Float = -1f
+    var bossAttackCycle: Int = 0
+
     override val left: Float get() = x
     override val top: Float get() = y
     override val right: Float get() = x + width
@@ -53,6 +74,9 @@ class Enemy(
     val isAlive: Boolean
         get() = hp > 0
 
+    val isBoss: Boolean
+        get() = type == EnemyType.BOSS
+
     val hpRatio: Float
         get() = if (maxHp > 0) (hp.toFloat() / maxHp.toFloat()).coerceIn(0f, 1f) else 0f
 
@@ -60,6 +84,9 @@ class Enemy(
         if (amount <= 0 || !isAlive) return
         hp = max(0, hp - amount)
         hitFlashTimer = HIT_FLASH_DURATION
+        if (isBoss && bossPhase == 1 && hp > 0 && hp * 2 < maxHp) {
+            bossPhase = 2
+        }
     }
 
     companion object {
@@ -134,6 +161,31 @@ class Enemy(
                 patrolMinX = 48f,
                 patrolMaxX = WorldConfig.WORLD_WIDTH - 48f - width,
                 jumpVelocity = -720f
+            )
+        }
+
+        fun createBoss(
+            x: Float,
+            surfaceY: Float
+        ): Enemy {
+            val width = 84f
+            val height = 104f
+            return Enemy(
+                type = EnemyType.BOSS,
+                x = x,
+                y = surfaceY - height,
+                width = width,
+                height = height,
+                maxHp = 340,
+                contactDamage = 22,
+                moveSpeed = 165f,
+                chaseSpeed = 245f,
+                patrolMinX = 64f,
+                patrolMaxX = WorldConfig.WORLD_WIDTH - 64f - width,
+                fireCooldown = 1.15f,
+                telegraphDuration = 0.45f,
+                projectileSpeed = 540f,
+                projectileDamage = 16
             )
         }
     }

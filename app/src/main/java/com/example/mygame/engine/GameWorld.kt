@@ -1,40 +1,70 @@
 package com.example.mygame.engine
 
+import com.example.mygame.model.BossAction
 import com.example.mygame.model.DashGhost
 import com.example.mygame.model.Enemy
 import com.example.mygame.model.EnemyType
 import com.example.mygame.model.FacingDirection
+import com.example.mygame.model.ModuleCatalog
+import com.example.mygame.model.MutationCatalog
+import com.example.mygame.model.MutationType
 import com.example.mygame.model.Platform
 import com.example.mygame.model.Player
 import com.example.mygame.model.Projectile
 import com.example.mygame.model.RoomFactory
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
 
 /**
  * Pure simulation & physics engine decoupled from Android Views and Canvas.
- * Operates exclusively in virtual world coordinates (1280x720) with delta-time steps.
+ * Owns the complete roguelike run loop: start menu, mutations, combat, 1-of-3 module drafts,
+ * 2-phase boss encounter, clone rebirth, and escape pod victory.
  */
-class GameWorld {
+class GameWorld(
+    initialPhase: GamePhase = GamePhase.START_MENU,
+    initialMutation: MutationType? = null,
+    private val random: Random = Random.Default
+) {
     val state: GameState
 
     init {
+        val startingMutation = initialMutation ?: MutationCatalog.random(random)
         val initialRoom = RoomFactory.createSector(1)
         val player = Player(x = initialRoom.spawnX, y = initialRoom.spawnY)
+        player.resetForNewRun(initialRoom.spawnX, initialRoom.spawnY, startingMutation)
+
         state = GameState(
+            phase = initialPhase,
             room = initialRoom,
             player = player,
-            enemies = initialRoom.initialEnemies.toMutableList()
+            enemies = initialRoom.initialEnemies.toMutableList(),
+            cloneNumber = 1,
+            activeMutation = startingMutation,
+            nextMutationPreview = startingMutation
         )
     }
 
     fun update(dt: Float, input: InputState) {
-        if (input.pauseJustPressed) {
-            state.isPaused = !state.isPaused
+        // 1. Process UI menu actions (dispatched on ACTION_UP in non-playing phases)
+        input.uiAction?.let { action ->
+            handleUiAction(action)
+            return
         }
-        if (state.isPaused || dt <= 0f) {
+
+        // 2. Toggle pause from gameplay HUD button
+        if (input.pauseJustPressed && state.phase == GamePhase.PLAYING) {
+            state.phase = GamePhase.PAUSED
+            return
+        }
+
+        // 3. Freeze simulation completely outside PLAYING
+        if (state.phase != GamePhase.PLAYING || dt <= 0f) {
             return
         }
 
@@ -45,11 +75,11 @@ class GameWorld {
         checkPlayerHazardsAndContacts()
 
         if (state.player.hp <= 0) {
-            restartRunFromSector1()
+            enterCloneRebirth()
             return
         }
 
-        updateGateAndProgression()
+        updateGateAndEscapePod()
     }
 
     fun loadSector(sectorNumber: Int, preservePlayerHp: Boolean) {
@@ -62,19 +92,81 @@ class GameWorld {
         if (preservePlayerHp) {
             state.player.resetForNewSector(nextRoom.spawnX, nextRoom.spawnY)
         } else {
-            state.player.resetAt(nextRoom.spawnX, nextRoom.spawnY)
+            state.player.resetForNewRun(nextRoom.spawnX, nextRoom.spawnY, state.activeMutation)
         }
     }
 
-    private fun restartRunFromSector1() {
-        loadSector(sectorNumber = 1, preservePlayerHp = false)
+    private fun handleUiAction(action: UiAction) {
+        when (action) {
+            UiAction.START_RUN -> {
+                if (state.phase == GamePhase.START_MENU) {
+                    state.phase = GamePhase.PLAYING
+                }
+            }
+
+            UiAction.RESUME_GAME -> {
+                if (state.phase == GamePhase.PAUSED) {
+                    state.phase = GamePhase.PLAYING
+                }
+            }
+
+            UiAction.RESTART_RUN -> {
+                if (state.phase == GamePhase.PAUSED) {
+                    state.activeModules.clear()
+                    state.draftOptions = emptyList()
+                    loadSector(sectorNumber = 1, preservePlayerHp = false)
+                    state.phase = GamePhase.PLAYING
+                }
+            }
+
+            UiAction.SELECT_MODULE_0 -> selectDraftModule(0)
+            UiAction.SELECT_MODULE_1 -> selectDraftModule(1)
+            UiAction.SELECT_MODULE_2 -> selectDraftModule(2)
+
+            UiAction.SPAWN_NEW_CLONE -> {
+                if (state.phase == GamePhase.CLONE_REBIRTH) {
+                    state.cloneNumber += 1
+                    state.activeMutation = state.nextMutationPreview
+                    state.activeModules.clear()
+                    state.draftOptions = emptyList()
+                    loadSector(sectorNumber = 1, preservePlayerHp = false)
+                    state.phase = GamePhase.PLAYING
+                }
+            }
+
+            UiAction.NEW_RUN_AFTER_VICTORY -> {
+                if (state.phase == GamePhase.VICTORY) {
+                    state.cloneNumber = 1
+                    state.activeMutation = MutationCatalog.random(random, exclude = state.activeMutation)
+                    state.nextMutationPreview = state.activeMutation
+                    state.activeModules.clear()
+                    state.draftOptions = emptyList()
+                    loadSector(sectorNumber = 1, preservePlayerHp = false)
+                    state.phase = GamePhase.PLAYING
+                }
+            }
+        }
+    }
+
+    private fun selectDraftModule(index: Int) {
+        if (state.phase != GamePhase.MODULE_DRAFT) return
+        val chosen = state.draftOptions.getOrNull(index) ?: return
+        ModuleCatalog.applyTo(chosen, state.player)
+        state.activeModules.add(chosen)
+        state.draftOptions = emptyList()
+        loadSector(sectorNumber = state.pendingNextSector, preservePlayerHp = true)
+        state.phase = GamePhase.PLAYING
+    }
+
+    private fun enterCloneRebirth() {
+        state.nextMutationPreview = MutationCatalog.random(random, exclude = state.activeMutation)
+        state.phase = GamePhase.CLONE_REBIRTH
     }
 
     private fun updatePlayer(dt: Float, input: InputState) {
         val player = state.player
         val stats = player.stats
 
-        // 1. Tick cooldowns & visual timers
         if (player.dashCooldownTimer > 0f) {
             player.dashCooldownTimer = max(0f, player.dashCooldownTimer - dt)
         }
@@ -101,7 +193,6 @@ class GameWorld {
         }
         updateDashGhosts(player, dt)
 
-        // 2. Update facing direction when not locked inside a dash
         val moveAxis = input.moveAxis
         if (!player.isDashing) {
             if (moveAxis < 0f) {
@@ -111,7 +202,6 @@ class GameWorld {
             }
         }
 
-        // 3. Dash activation (horizontal impulse with invulnerability window)
         if (input.dashJustPressed && player.canDash) {
             if (moveAxis < 0f) {
                 player.facing = FacingDirection.LEFT
@@ -130,7 +220,6 @@ class GameWorld {
             player.dashGhosts.add(DashGhost(player.x, player.y, 0.55f))
         }
 
-        // 4. Drop down through thin (isOneWay) platforms
         if (input.dropJustPressed && player.isGrounded && player.standingOnOneWay && !player.isDashing) {
             player.dropThroughTimer = stats.dropThroughDuration
             player.isGrounded = false
@@ -140,12 +229,10 @@ class GameWorld {
             player.vy = max(player.vy, 140f)
         }
 
-        // 5. Queue jump input for responsive buffered jumping
         if (input.jumpJustPressed) {
             player.jumpBufferTimer = stats.jumpBufferTime
         }
 
-        // 6. Horizontal & vertical velocity update
         if (player.isDashing) {
             player.dashTimer -= dt
             player.dashTrailTimer += dt
@@ -176,7 +263,6 @@ class GameWorld {
                 player.vx = moveTowards(player.vx, targetVx, accel * dt)
             }
 
-            // Execute buffered jump if within coyote time
             if (player.jumpBufferTimer > 0f && player.coyoteTimer > 0f) {
                 player.vy = stats.jumpVelocity
                 player.isGrounded = false
@@ -186,23 +272,19 @@ class GameWorld {
                 player.dropThroughTimer = 0f
             }
 
-            // Apply gravity
             player.vy = min(player.vy + stats.gravity * dt, stats.maxFallSpeed)
         }
 
-        // 7. Integrate position with separated X / Y AABB collision resolution
         val platforms = state.room.platforms
         moveAndCollidePlayerX(player, platforms, dt)
         moveAndCollidePlayerY(player, platforms, dt)
 
-        // 8. Refresh or decay coyote time after resolving ground contact
         if (player.isGrounded) {
             player.coyoteTimer = stats.coyoteTime
         } else {
             player.coyoteTimer = max(0f, player.coyoteTimer - dt)
         }
 
-        // 9. Ranged attack (energy projectile in facing direction)
         if ((input.attackJustPressed || input.attackHeld) && player.canShoot) {
             spawnPlayerProjectile(player)
         }
@@ -292,9 +374,9 @@ class GameWorld {
                 EnemyType.MELEE -> updateMeleeAi(enemy, player)
                 EnemyType.RANGED -> updateRangedAi(enemy, player, dt)
                 EnemyType.CHASER -> updateChaserAi(enemy, player, dt)
+                EnemyType.BOSS -> updateBossAi(enemy, player, dt)
             }
 
-            // Apply gravity & resolve AABB collisions
             enemy.vy = min(enemy.vy + ENEMY_GRAVITY * dt, ENEMY_MAX_FALL_SPEED)
             val hitWallX = moveAndCollideEnemyX(enemy, platforms, dt)
             moveAndCollideEnemyY(enemy, platforms, dt)
@@ -316,6 +398,18 @@ class GameWorld {
                             enemy.jumpCooldownTimer = CHASER_JUMP_COOLDOWN
                         }
                     }
+
+                    EnemyType.BOSS -> {
+                        if (enemy.bossAction == BossAction.DASHING) {
+                            enemy.bossAction = BossAction.RECOVER
+                            enemy.bossStateTimer = if (enemy.bossPhase >= 2) {
+                                BOSS_P2_RECOVER_DURATION
+                            } else {
+                                BOSS_P1_RECOVER_DURATION
+                            }
+                            enemy.vx = 0f
+                        }
+                    }
                 }
             }
         }
@@ -330,7 +424,6 @@ class GameWorld {
             val targetFacing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
             enemy.facing = targetFacing
             val desiredVx = if (abs(dx) < 8f) 0f else targetFacing.sign * enemy.chaseSpeed
-            // Keep melee drone within its assigned patrol zone / platform
             val blockedAtLeft = enemy.x <= enemy.patrolMinX && desiredVx < 0f
             val blockedAtRight = enemy.x >= enemy.patrolMaxX && desiredVx > 0f
             enemy.vx = if (blockedAtLeft || blockedAtRight) 0f else desiredVx
@@ -367,7 +460,6 @@ class GameWorld {
             return
         }
 
-        // Maintain comfortable spacing within its patrol bounds
         if (distance <= RANGED_DETECT_RANGE) {
             val desiredVx = when {
                 abs(dx) < RANGED_MIN_SPACING -> -enemy.facing.sign * enemy.moveSpeed
@@ -405,6 +497,138 @@ class GameWorld {
                 enemy.vy = enemy.jumpVelocity
                 enemy.isGrounded = false
                 enemy.jumpCooldownTimer = CHASER_JUMP_COOLDOWN
+            }
+        }
+    }
+
+    /**
+     * Two-phase AI for "Вартовий шлюзу":
+     * - Phase 1 (100%..50% HP): arenaspace movement, telegraphed 3-shot burst, horizontal dash + recovery.
+     * - Phase 2 (<50% HP): faster speed, shorter pauses, 3-projectile spread fan, faster dashes.
+     */
+    private fun updateBossAi(enemy: Enemy, player: Player, dt: Float) {
+        if (enemy.bossPhase == 1 && enemy.hp * 2 < enemy.maxHp) {
+            enemy.bossPhase = 2
+        }
+
+        val isPhase2 = enemy.bossPhase >= 2
+        val moveSpd = if (isPhase2) enemy.chaseSpeed else enemy.moveSpeed
+        val idleDuration = if (isPhase2) BOSS_P2_IDLE_DURATION else BOSS_P1_IDLE_DURATION
+        val burstTelegraph = if (isPhase2) BOSS_P2_BURST_TELEGRAPH else BOSS_P1_BURST_TELEGRAPH
+        val dashTelegraph = if (isPhase2) BOSS_P2_DASH_TELEGRAPH else BOSS_P1_DASH_TELEGRAPH
+        val dashSpeed = if (isPhase2) BOSS_P2_DASH_SPEED else BOSS_P1_DASH_SPEED
+        val dashDuration = if (isPhase2) BOSS_P2_DASH_DURATION else BOSS_P1_DASH_DURATION
+        val recoverDuration = if (isPhase2) BOSS_P2_RECOVER_DURATION else BOSS_P1_RECOVER_DURATION
+
+        val dx = player.centerX - enemy.centerX
+
+        when (enemy.bossAction) {
+            BossAction.IDLE_MOVE -> {
+                enemy.isTelegraphing = false
+                enemy.facing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
+                val desiredVx = when {
+                    abs(dx) < BOSS_PREFERRED_MIN_X -> -enemy.facing.sign * moveSpd * 0.85f
+                    abs(dx) > BOSS_PREFERRED_MAX_X -> enemy.facing.sign * moveSpd
+                    else -> 0f
+                }
+                enemy.vx = desiredVx
+                enemy.bossStateTimer -= dt
+
+                if (enemy.bossStateTimer <= 0f) {
+                    val doDash = (enemy.bossAttackCycle % 2 == 1)
+                    enemy.bossAttackCycle += 1
+                    enemy.vx = 0f
+                    enemy.isTelegraphing = true
+
+                    if (doDash) {
+                        enemy.bossAction = BossAction.TELEGRAPH_DASH
+                        enemy.bossStateTimer = dashTelegraph
+                        enemy.telegraphTimer = dashTelegraph
+                        enemy.bossDashDirection = if (dx < 0f) -1f else 1f
+                        enemy.facing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
+                    } else {
+                        enemy.bossAction = BossAction.TELEGRAPH_BURST
+                        enemy.bossStateTimer = burstTelegraph
+                        enemy.telegraphTimer = burstTelegraph
+                        enemy.facing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
+                    }
+                }
+            }
+
+            BossAction.TELEGRAPH_BURST -> {
+                enemy.vx = 0f
+                enemy.facing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
+                enemy.isTelegraphing = true
+                enemy.bossStateTimer -= dt
+                enemy.telegraphTimer = max(0f, enemy.bossStateTimer)
+
+                if (enemy.bossStateTimer <= 0f) {
+                    enemy.isTelegraphing = false
+                    if (isPhase2) {
+                        spawnBossFanVolley(enemy, player)
+                        enemy.bossAction = BossAction.RECOVER
+                        enemy.bossStateTimer = recoverDuration
+                    } else {
+                        enemy.bossAction = BossAction.FIRING_BURST
+                        enemy.bossBurstRemaining = 3
+                        enemy.bossBurstShotTimer = 0f
+                    }
+                }
+            }
+
+            BossAction.FIRING_BURST -> {
+                enemy.vx = 0f
+                enemy.isTelegraphing = false
+                enemy.facing = if (dx < 0f) FacingDirection.LEFT else FacingDirection.RIGHT
+                enemy.bossBurstShotTimer -= dt
+
+                if (enemy.bossBurstShotTimer <= 0f && enemy.bossBurstRemaining > 0) {
+                    spawnEnemyProjectile(enemy, player)
+                    enemy.bossBurstRemaining -= 1
+                    enemy.bossBurstShotTimer = BOSS_BURST_INTERVAL
+                }
+
+                if (enemy.bossBurstRemaining <= 0) {
+                    enemy.bossAction = BossAction.RECOVER
+                    enemy.bossStateTimer = recoverDuration
+                }
+            }
+
+            BossAction.TELEGRAPH_DASH -> {
+                enemy.vx = 0f
+                enemy.isTelegraphing = true
+                enemy.bossStateTimer -= dt
+                enemy.telegraphTimer = max(0f, enemy.bossStateTimer)
+
+                if (enemy.bossStateTimer <= 0f) {
+                    enemy.isTelegraphing = false
+                    enemy.bossAction = BossAction.DASHING
+                    enemy.bossStateTimer = dashDuration
+                    enemy.vx = enemy.bossDashDirection * dashSpeed
+                }
+            }
+
+            BossAction.DASHING -> {
+                enemy.isTelegraphing = false
+                enemy.vx = enemy.bossDashDirection * dashSpeed
+                enemy.bossStateTimer -= dt
+
+                if (enemy.bossStateTimer <= 0f) {
+                    enemy.vx = 0f
+                    enemy.bossAction = BossAction.RECOVER
+                    enemy.bossStateTimer = recoverDuration
+                }
+            }
+
+            BossAction.RECOVER -> {
+                enemy.vx = 0f
+                enemy.isTelegraphing = false
+                enemy.bossStateTimer -= dt
+
+                if (enemy.bossStateTimer <= 0f) {
+                    enemy.bossAction = BossAction.IDLE_MOVE
+                    enemy.bossStateTimer = idleDuration
+                }
             }
         }
     }
@@ -487,26 +711,33 @@ class GameWorld {
         } else {
             player.left - projectileWidth - 2f
         }
-        val spawnY = player.top + player.height * 0.42f - projectileHeight * 0.5f
+        val baseY = player.top + player.height * 0.42f - projectileHeight * 0.5f
 
-        state.projectiles.add(
-            Projectile(
-                x = spawnX,
-                y = spawnY,
-                width = projectileWidth,
-                height = projectileHeight,
-                vx = player.facing.sign * stats.projectileSpeed,
-                damage = stats.projectileDamage,
-                fromPlayer = true
+        val count = stats.projectileCount.coerceIn(1, ModuleCatalog.MAX_PROJECTILES_PER_VOLLEY)
+        val spacing = if (count == 2) 14f else 12f
+
+        for (i in 0 until count) {
+            val offsetY = (i - (count - 1) * 0.5f) * spacing
+            state.projectiles.add(
+                Projectile(
+                    x = spawnX,
+                    y = baseY + offsetY,
+                    width = projectileWidth,
+                    height = projectileHeight,
+                    vx = player.facing.sign * stats.projectileSpeed,
+                    damage = stats.projectileDamage,
+                    fromPlayer = true
+                )
             )
-        )
+        }
+
         player.attackCooldownTimer = stats.attackCooldown
         player.muzzleFlashTimer = MUZZLE_FLASH_DURATION
     }
 
     private fun spawnEnemyProjectile(enemy: Enemy, player: Player) {
-        val projectileWidth = 18f
-        val projectileHeight = 10f
+        val projectileWidth = if (enemy.isBoss) 20f else 18f
+        val projectileHeight = if (enemy.isBoss) 12f else 10f
         val spawnX = if (enemy.facing == FacingDirection.RIGHT) {
             enemy.right + 2f
         } else {
@@ -528,9 +759,43 @@ class GameWorld {
                 vy = (dy / len) * enemy.projectileSpeed,
                 damage = enemy.projectileDamage,
                 fromPlayer = false,
-                maxLifeTime = 3.0f
+                maxLifeTime = 3.2f
             )
         )
+    }
+
+    private fun spawnBossFanVolley(enemy: Enemy, player: Player) {
+        val projectileWidth = 20f
+        val projectileHeight = 12f
+        val spawnX = if (enemy.facing == FacingDirection.RIGHT) {
+            enemy.right + 2f
+        } else {
+            enemy.left - projectileWidth - 2f
+        }
+        val spawnY = enemy.centerY - projectileHeight * 0.5f
+
+        val dx = player.centerX - (spawnX + projectileWidth * 0.5f)
+        val dy = player.centerY - (spawnY + projectileHeight * 0.5f)
+        val baseAngle = atan2(dy.toDouble(), dx.toDouble())
+        val speed = enemy.projectileSpeed * 1.08f
+        val spreadRad = Math.toRadians(BOSS_FAN_SPREAD_DEG)
+
+        for (step in -1..1) {
+            val angle = baseAngle + step * spreadRad
+            state.projectiles.add(
+                Projectile(
+                    x = spawnX,
+                    y = spawnY,
+                    width = projectileWidth,
+                    height = projectileHeight,
+                    vx = (cos(angle) * speed).toFloat(),
+                    vy = (sin(angle) * speed).toFloat(),
+                    damage = enemy.projectileDamage,
+                    fromPlayer = false,
+                    maxLifeTime = 3.2f
+                )
+            )
+        }
     }
 
     private fun updateProjectiles(dt: Float) {
@@ -633,19 +898,26 @@ class GameWorld {
         player.standingOnOneWay = false
     }
 
-    private fun updateGateAndProgression() {
-        val gate = state.room.exitGate
-        gate.isOpen = state.enemies.isEmpty()
+    private fun updateGateAndEscapePod() {
+        val room = state.room
+        val cleared = state.enemies.isEmpty()
 
-        if (gate.isOpen && state.player.intersects(gate)) {
-            if (state.room.sectorNumber < state.room.totalSectors) {
-                loadSector(
-                    sectorNumber = state.room.sectorNumber + 1,
-                    preservePlayerHp = true
-                )
-            } else {
-                // Temporary v0.2 loop until Final Boss & Escape Pod are added in Iteration 3
-                restartRunFromSector1()
+        val gate = room.exitGate
+        if (gate != null) {
+            gate.isOpen = cleared
+            if (gate.isOpen && state.player.intersects(gate)) {
+                state.draftOptions = ModuleCatalog.drawDraftOptions(state.player, count = 3, random = random)
+                state.pendingNextSector = room.sectorNumber + 1
+                state.phase = GamePhase.MODULE_DRAFT
+            }
+            return
+        }
+
+        val pod = room.escapePod
+        if (pod != null) {
+            pod.isActive = cleared
+            if (pod.isActive && state.player.intersects(pod)) {
+                state.phase = GamePhase.VICTORY
             }
         }
     }
@@ -694,5 +966,22 @@ class GameWorld {
 
         const val CHASER_ACCEL = 1650f
         const val CHASER_JUMP_COOLDOWN = 0.65f
+
+        const val BOSS_PREFERRED_MIN_X = 240f
+        const val BOSS_PREFERRED_MAX_X = 430f
+        const val BOSS_P1_IDLE_DURATION = 1.05f
+        const val BOSS_P2_IDLE_DURATION = 0.62f
+        const val BOSS_P1_BURST_TELEGRAPH = 0.45f
+        const val BOSS_P2_BURST_TELEGRAPH = 0.30f
+        const val BOSS_P1_DASH_TELEGRAPH = 0.42f
+        const val BOSS_P2_DASH_TELEGRAPH = 0.28f
+        const val BOSS_P1_DASH_SPEED = 620f
+        const val BOSS_P2_DASH_SPEED = 780f
+        const val BOSS_P1_DASH_DURATION = 0.42f
+        const val BOSS_P2_DASH_DURATION = 0.40f
+        const val BOSS_P1_RECOVER_DURATION = 0.55f
+        const val BOSS_P2_RECOVER_DURATION = 0.34f
+        const val BOSS_BURST_INTERVAL = 0.16f
+        const val BOSS_FAN_SPREAD_DEG = 16.0
     }
 }

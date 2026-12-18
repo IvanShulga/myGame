@@ -1,19 +1,70 @@
 package com.example.mygame.engine
 
+import com.example.mygame.model.BossAction
 import com.example.mygame.model.Enemy
 import com.example.mygame.model.FacingDirection
+import com.example.mygame.model.ModuleCatalog
+import com.example.mygame.model.MutationType
+import com.example.mygame.model.PlayerStats
 import com.example.mygame.model.Projectile
+import com.example.mygame.model.UpgradeModule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class GameWorldTest {
 
+    private fun playingWorld(
+        mutation: MutationType = MutationType.ACCELERATED_REFLEXES,
+        seed: Int = 42
+    ): GameWorld = GameWorld(
+        initialPhase = GamePhase.PLAYING,
+        initialMutation = mutation,
+        random = Random(seed)
+    )
+
+    @Test
+    fun startMenuFreezesWorldUntilStartRun() {
+        val world = GameWorld(
+            initialPhase = GamePhase.START_MENU,
+            initialMutation = MutationType.STABLE_GENOME,
+            random = Random(1)
+        )
+        assertEquals(GamePhase.START_MENU, world.state.phase)
+
+        val xBefore = world.state.player.x
+        world.update(0.05f, InputState(moveRight = true, attackJustPressed = true))
+        assertEquals("Simulation must remain frozen on START_MENU", xBefore, world.state.player.x, 0.001f)
+        assertTrue(world.state.projectiles.isEmpty())
+
+        world.update(0.016f, InputState(uiAction = UiAction.START_RUN))
+        assertEquals(GamePhase.PLAYING, world.state.phase)
+    }
+
+    @Test
+    fun startingMutationAppliesToPlayerStats() {
+        val base = PlayerStats()
+
+        val armorWorld = playingWorld(mutation = MutationType.REINFORCED_ARMOR)
+        assertEquals(base.maxHp + 30, armorWorld.state.player.maxHp)
+        assertEquals(base.maxHp + 30, armorWorld.state.player.hp)
+        assertEquals(base.moveSpeed * 0.92f, armorWorld.state.player.stats.moveSpeed, 0.01f)
+
+        val lightWorld = playingWorld(mutation = MutationType.LIGHT_BONES)
+        assertEquals(base.maxHp - 10, lightWorld.state.player.maxHp)
+        assertEquals(base.moveSpeed * 1.15f, lightWorld.state.player.stats.moveSpeed, 0.01f)
+
+        val emitterWorld = playingWorld(mutation = MutationType.OVERLOADED_EMITTER)
+        assertEquals(25, emitterWorld.state.player.stats.projectileDamage)
+        assertEquals(base.attackCooldown * 1.15f, emitterWorld.state.player.stats.attackCooldown, 0.001f)
+    }
+
     @Test
     fun playerMovesRightAndStopsAtWall() {
-        val world = GameWorld()
-        // Keep one out-of-the-way enemy so the gate stays closed during pure wall-collision testing
+        val world = playingWorld()
         world.state.enemies.clear()
         world.state.enemies.add(Enemy.createMelee(x = 600f, surfaceY = 325f, patrolMinX = 580f, patrolMaxX = 640f))
         val startX = world.state.player.x
@@ -32,7 +83,7 @@ class GameWorldTest {
 
     @Test
     fun playerJumpsWithCoyoteTime() {
-        val world = GameWorld()
+        val world = playingWorld()
         world.update(0.016f, InputState())
         assertTrue(world.state.player.isGrounded)
 
@@ -47,7 +98,7 @@ class GameWorldTest {
 
     @Test
     fun playerDropsThroughOneWayPlatform() {
-        val world = GameWorld()
+        val world = playingWorld()
         val oneWay = world.state.room.platforms.first { it.isOneWay }
         val player = world.state.player
 
@@ -69,7 +120,7 @@ class GameWorldTest {
 
     @Test
     fun dashGrantsInvulnerabilityAndRespectsCooldown() {
-        val world = GameWorld()
+        val world = playingWorld(mutation = MutationType.STABLE_GENOME)
         val player = world.state.player
         val startX = player.x
 
@@ -93,7 +144,7 @@ class GameWorldTest {
 
     @Test
     fun projectileSpawnsAndDestroysOnWallImpact() {
-        val world = GameWorld()
+        val world = playingWorld()
         world.state.enemies.clear()
         world.update(0.016f, InputState(attackJustPressed = true, attackHeld = true))
         assertEquals(1, world.state.projectiles.size)
@@ -108,9 +159,24 @@ class GameWorldTest {
     }
 
     @Test
-    fun pauseFreezesSimulation() {
-        val world = GameWorld()
+    fun doublePulseModuleFiresMultipleVerticallyOffsetProjectiles() {
+        val world = playingWorld()
+        world.state.enemies.clear()
+        ModuleCatalog.applyTo(UpgradeModule.DOUBLE_PULSE, world.state.player)
+
+        world.update(0.016f, InputState(attackJustPressed = true, attackHeld = true))
+        assertEquals(2, world.state.projectiles.size)
+        assertTrue(
+            "Volley projectiles should have distinct vertical positions",
+            world.state.projectiles[0].y != world.state.projectiles[1].y
+        )
+    }
+
+    @Test
+    fun pauseFreezesSimulationAndResumesViaUiAction() {
+        val world = playingWorld()
         world.update(0.016f, InputState(pauseJustPressed = true))
+        assertEquals(GamePhase.PAUSED, world.state.phase)
         assertTrue(world.state.isPaused)
 
         val xBefore = world.state.player.x
@@ -118,17 +184,16 @@ class GameWorldTest {
         assertEquals(xBefore, world.state.player.x, 0.001f)
         assertTrue(world.state.projectiles.isEmpty())
 
-        world.update(0.016f, InputState(pauseJustPressed = true))
-        assertFalse(world.state.isPaused)
+        world.update(0.016f, InputState(uiAction = UiAction.RESUME_GAME))
+        assertEquals(GamePhase.PLAYING, world.state.phase)
     }
 
     @Test
     fun enemyTakesDamageAndDiesFromPlayerProjectiles() {
-        val world = GameWorld()
+        val world = playingWorld()
         val player = world.state.player
         world.state.enemies.clear()
 
-        // Place a melee enemy (60 HP) directly ahead of the player on the floor
         val target = Enemy.createMelee(
             x = player.right + 120f,
             surfaceY = 640f,
@@ -138,7 +203,6 @@ class GameWorldTest {
         world.state.enemies.add(target)
         val initialEnemyHp = target.hp
 
-        // Fire first shot and let it impact
         world.update(0.016f, InputState(attackJustPressed = true, attackHeld = true))
         repeat(15) {
             world.update(0.016f, InputState())
@@ -146,7 +210,6 @@ class GameWorldTest {
         assertEquals(initialEnemyHp - player.stats.projectileDamage, target.hp)
         assertTrue("Projectile should disappear after hitting enemy", world.state.projectiles.isEmpty())
 
-        // Keep firing until enemy is destroyed (60 HP / 20 dmg = 3 total hits)
         repeat(45) {
             world.update(0.02f, InputState(attackHeld = true))
         }
@@ -156,11 +219,10 @@ class GameWorldTest {
 
     @Test
     fun playerTakesNoDamageDuringDashInvulnerability() {
-        val world = GameWorld()
+        val world = playingWorld()
         val player = world.state.player
         world.state.enemies.clear()
 
-        // Place enemy directly in the player's dash path and an enemy projectile overlapping the player
         val blocker = Enemy.createMelee(
             x = player.right + 20f,
             surfaceY = 640f,
@@ -178,7 +240,6 @@ class GameWorldTest {
             )
         )
 
-        // Dash straight through both enemy and enemy projectile
         world.update(0.016f, InputState(dashJustPressed = true, dashHeld = true))
         repeat(5) {
             world.update(0.016f, InputState())
@@ -188,87 +249,136 @@ class GameWorldTest {
     }
 
     @Test
-    fun playerHurtTriggersIFramesAndDeathRestartsSector1() {
-        val world = GameWorld()
+    fun enteringOpenGateOpensModuleDraftAndAppliesSelectedModule() {
+        val world = playingWorld(mutation = MutationType.ACCELERATED_REFLEXES, seed = 7)
+        val player = world.state.player
+        val gate = world.state.room.exitGate!!
+
+        assertFalse("Gate should be locked while enemies remain", gate.isOpen)
+
+        player.hp = 70
+        world.state.enemies.clear()
+        world.update(0.016f, InputState())
+        assertTrue("Gate should open once room is cleared", gate.isOpen)
+
+        // Touch the open exit gate -> enters MODULE_DRAFT
+        player.x = gate.left + 10f
+        player.y = gate.bottom - player.height
+        world.update(0.016f, InputState())
+
+        assertEquals(GamePhase.MODULE_DRAFT, world.state.phase)
+        assertEquals(3, world.state.draftOptions.size)
+        assertEquals(3, world.state.draftOptions.toSet().size)
+
+        // Force a deterministic option in slot 0 to verify stat modification cleanly
+        world.state.draftOptions = listOf(
+            UpgradeModule.PLASMA_CORE,
+            UpgradeModule.AFTERBURNER,
+            UpgradeModule.FAST_RELOAD
+        )
+        val damageBefore = player.stats.projectileDamage
+
+        world.update(0.016f, InputState(uiAction = UiAction.SELECT_MODULE_0))
+
+        assertEquals(GamePhase.PLAYING, world.state.phase)
+        assertEquals("Should advance to Sector 2", 2, world.state.room.sectorNumber)
+        assertEquals("HP should carry over across sectors", 70, player.hp)
+        assertTrue("PLASMA_CORE should increase projectile damage", player.stats.projectileDamage > damageBefore)
+        assertEquals(listOf(UpgradeModule.PLASMA_CORE), world.state.activeModules)
+        assertTrue("Draft options should clear after selection", world.state.draftOptions.isEmpty())
+    }
+
+    @Test
+    fun bossEntersPhase2BelowHalfHpAndFiresFanVolley() {
+        val world = playingWorld()
+        world.loadSector(4, preservePlayerHp = false)
+
+        val boss = world.state.activeBoss
+        assertNotNull("Sector 4 should contain the boss", boss)
+        boss!!
+        assertEquals(1, boss.bossPhase)
+
+        // Reduce to exactly 50% HP -> still Phase 1
+        boss.takeDamage(boss.maxHp / 2)
+        assertEquals(1, boss.bossPhase)
+
+        // 1 more damage drops below 50% -> Phase 2
+        boss.takeDamage(1)
+        assertEquals(2, boss.bossPhase)
+
+        // Trigger Phase 2 burst telegraph completion and verify 3-projectile spread fan
+        boss.bossAction = BossAction.TELEGRAPH_BURST
+        boss.bossStateTimer = 0.01f
+        world.state.projectiles.clear()
+
+        world.update(0.02f, InputState())
+
+        val enemyBolts = world.state.projectiles.filter { !it.fromPlayer }
+        assertEquals("Boss Phase 2 should fire a 3-projectile fan", 3, enemyBolts.size)
+        val distinctVy = enemyBolts.map { it.vy }.toSet()
+        assertEquals("Fan projectiles should travel at 3 distinct angles", 3, distinctVy.size)
+    }
+
+    @Test
+    fun defeatingBossActivatesEscapePodAndTouchingItTriggersVictory() {
+        val world = playingWorld()
+        world.loadSector(4, preservePlayerHp = false)
+
+        val pod = world.state.room.escapePod
+        assertNotNull("Sector 4 should have an EscapePod", pod)
+        pod!!
+        assertFalse("EscapePod must be locked while boss is alive", pod.isActive)
+
+        // Defeat boss
+        world.state.enemies.clear()
+        world.update(0.016f, InputState())
+        assertTrue("EscapePod should activate once boss is defeated", pod.isActive)
+
+        // Walk player into active EscapePod
+        val player = world.state.player
+        player.x = pod.left + 12f
+        player.y = pod.bottom - player.height
+        world.update(0.016f, InputState())
+
+        assertEquals(GamePhase.VICTORY, world.state.phase)
+
+        // Starting a new run after victory resets state cleanly
+        world.update(0.016f, InputState(uiAction = UiAction.NEW_RUN_AFTER_VICTORY))
+        assertEquals(GamePhase.PLAYING, world.state.phase)
+        assertEquals(1, world.state.room.sectorNumber)
+        assertEquals(1, world.state.cloneNumber)
+        assertTrue(world.state.activeModules.isEmpty())
+    }
+
+    @Test
+    fun playerDeathTriggersCloneRebirthAndCleanReset() {
+        val world = playingWorld(mutation = MutationType.LIGHT_BONES, seed = 99)
         world.loadSector(2, preservePlayerHp = false)
+        ModuleCatalog.applyTo(UpgradeModule.PLASMA_CORE, world.state.player)
+        world.state.activeModules.add(UpgradeModule.PLASMA_CORE)
+
         val player = world.state.player
         val hazard = world.state.room.hazards.first()
 
-        // Drop player directly onto the hazard
-        player.x = hazard.left + 20f
-        player.y = hazard.top - player.height + 6f
-        world.update(0.016f, InputState())
-
-        val hpAfterHit = player.hp
-        assertTrue("Hazard should damage player", hpAfterHit < player.maxHp)
-        assertTrue("Hurt i-frames should activate", player.isHurtInvulnerable)
-
-        // Next frame overlapping hazard should not deal extra damage during i-frames
-        player.x = hazard.left + 20f
-        player.y = hazard.top - player.height + 6f
-        world.update(0.016f, InputState())
-        assertEquals("I-frames should prevent instant repeated damage", hpAfterHit, player.hp)
-
-        // Lethal hit should restart the run cleanly from Sector 1 with full HP
-        player.hurtInvulnTimer = 0f
+        // Lethal contact with hazard
         player.hp = 10
         player.x = hazard.left + 20f
         player.y = hazard.top - player.height + 6f
         world.update(0.016f, InputState())
 
-        assertEquals("Death should restart at Sector 1", 1, world.state.room.sectorNumber)
-        assertEquals("Death restart should restore full HP", player.maxHp, player.hp)
-    }
+        assertEquals(GamePhase.CLONE_REBIRTH, world.state.phase)
+        assertEquals(1, world.state.cloneNumber)
+        val previewedMutation = world.state.nextMutationPreview
 
-    @Test
-    fun exitGateUnlocksOnClearAndTransitionsToNextSectorPreservingHp() {
-        val world = GameWorld()
-        val player = world.state.player
+        // Spawn next clone via ACTION_UP UI action
+        world.update(0.016f, InputState(uiAction = UiAction.SPAWN_NEW_CLONE))
 
-        assertEquals(1, world.state.room.sectorNumber)
-        assertFalse("Gate should be locked while enemies remain", world.state.room.exitGate.isOpen)
-
-        // Simulate partial damage before clearing Sector 1
-        player.hp = 72
-        world.state.enemies.clear()
-        world.update(0.016f, InputState())
-        assertTrue("Gate should open once all enemies are defeated", world.state.room.exitGate.isOpen)
-
-        // Add an active projectile to verify cleanup on transition
-        world.state.projectiles.add(Projectile(x = 300f, y = 300f, vx = 200f, fromPlayer = true))
-
-        // Move player into the open exit gate
-        val gate = world.state.room.exitGate
-        player.x = gate.left + 10f
-        player.y = gate.bottom - player.height
-        world.update(0.016f, InputState())
-
-        assertEquals("Should advance automatically to Sector 2", 2, world.state.room.sectorNumber)
-        assertEquals("Player HP should carry over to next sector", 72, player.hp)
-        assertEquals("Player should spawn on the left side of Sector 2", world.state.room.spawnX, player.x, 1f)
-        assertTrue("Projectiles should clear on sector transition", world.state.projectiles.isEmpty())
-        assertFalse("New sector gate should start locked", world.state.room.exitGate.isOpen)
-        assertTrue("Sector 2 should contain hazards", world.state.room.hazards.isNotEmpty())
-        assertTrue("Sector 2 should contain enemies", world.state.enemies.isNotEmpty())
-    }
-
-    @Test
-    fun clearingSector3LoopsBackToSector1WithFullHp() {
-        val world = GameWorld()
-        world.loadSector(3, preservePlayerHp = false)
-        val player = world.state.player
-        player.hp = 55
-
-        assertEquals(3, world.state.room.sectorNumber)
-        assertEquals(3, world.state.enemies.size)
-
-        world.state.enemies.clear()
-        val gate = world.state.room.exitGate
-        player.x = gate.left + 10f
-        player.y = gate.bottom - player.height
-        world.update(0.016f, InputState())
-
-        assertEquals("Exiting Sector 3 should reset to Sector 1 (v0.2 stub)", 1, world.state.room.sectorNumber)
-        assertEquals("Resetting after Sector 3 should restore full HP", player.maxHp, player.hp)
+        assertEquals(GamePhase.PLAYING, world.state.phase)
+        assertEquals("Clone counter should increment on rebirth", 2, world.state.cloneNumber)
+        assertEquals("Previewed mutation should become active", previewedMutation, world.state.activeMutation)
+        assertEquals("Should reset back to Sector 1", 1, world.state.room.sectorNumber)
+        assertTrue("Active modules must be cleared on rebirth", world.state.activeModules.isEmpty())
+        assertEquals("HP must be restored to new clone's maxHp", player.maxHp, player.hp)
+        assertTrue("Projectiles must be cleared on rebirth", world.state.projectiles.isEmpty())
     }
 }

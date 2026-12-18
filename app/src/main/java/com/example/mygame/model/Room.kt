@@ -25,6 +25,19 @@ data class ExitGate(
     override val bottom: Float get() = y + height
 }
 
+data class EscapePod(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    var isActive: Boolean = false
+) : Aabb {
+    override val left: Float get() = x
+    override val top: Float get() = y
+    override val right: Float get() = x + width
+    override val bottom: Float get() = y + height
+}
+
 class Room(
     val sectorNumber: Int,
     val totalSectors: Int,
@@ -37,27 +50,27 @@ class Room(
     val hazards: List<Hazard>,
     val initialEnemies: List<Enemy>,
     val cloneCapsule: CloneCapsule,
-    val exitGate: ExitGate
+    val exitGate: ExitGate? = null,
+    val escapePod: EscapePod? = null
 )
 
 object RoomFactory {
-    const val TOTAL_SECTORS = 3
+    const val TOTAL_SECTORS = 4
 
     private const val WALL_THICKNESS = 48f
     private const val CEILING_HEIGHT = 48f
     private const val FLOOR_Y = 640f
 
-    fun createTestSector(): Room = createSector(1)
-
     fun createSector(sectorNumber: Int): Room = when (sectorNumber) {
         1 -> createSector1()
         2 -> createSector2()
         3 -> createSector3()
+        4 -> createSector4()
         else -> createSector1()
     }
 
     /**
-     * Sector 1: Introductory combat chamber with 2 MELEE patrol drones and no floor hazards.
+     * Sector 1: Introductory combat chamber with 2 MELEE patrol drones.
      */
     private fun createSector1(): Room {
         val platforms = baseShellPlatforms() + listOf(
@@ -83,7 +96,7 @@ object RoomFactory {
             )
         )
 
-        return buildRoom(
+        return buildStandardRoom(
             sectorNumber = 1,
             name = "Камера клонування",
             platforms = platforms,
@@ -93,7 +106,7 @@ object RoomFactory {
     }
 
     /**
-     * Sector 2: Containment bay with MELEE + RANGED enemies and a central floor energy hazard.
+     * Sector 2: Containment bay with MELEE + RANGED enemies and a central energy plate hazard.
      */
     private fun createSector2(): Room {
         val platforms = baseShellPlatforms() + listOf(
@@ -130,7 +143,7 @@ object RoomFactory {
             )
         )
 
-        return buildRoom(
+        return buildStandardRoom(
             sectorNumber = 2,
             name = "Відсік утримання",
             platforms = platforms,
@@ -140,8 +153,7 @@ object RoomFactory {
     }
 
     /**
-     * Sector 3: Technical corridor featuring all 3 enemy archetypes (MELEE, RANGED, CHASER)
-     * plus two floor hazards (laser spikes & energy plate).
+     * Sector 3: Technical corridor with all 3 standard enemy archetypes + 2 floor hazards.
      */
     private fun createSector3(): Room {
         val platforms = baseShellPlatforms() + listOf(
@@ -190,12 +202,62 @@ object RoomFactory {
             )
         )
 
-        return buildRoom(
+        return buildStandardRoom(
             sectorNumber = 3,
             name = "Технічний коридор",
             platforms = platforms,
             hazards = hazards,
             enemies = enemies
+        )
+    }
+
+    /**
+     * Sector 4: Final Escape Airlock boss arena with "Вартовий шлюзу" and the Escape Pod.
+     */
+    private fun createSector4(): Room {
+        val w = WorldConfig.WORLD_WIDTH
+        val h = WorldConfig.WORLD_HEIGHT
+
+        val platforms = baseShellPlatforms() + listOf(
+            // Symmetrical arena catwalks for dodging horizontal boss dashes and fan volleys
+            Platform(190f, 525f, 220f, 16f, isOneWay = true, kind = PlatformKind.ONE_WAY_PLATFORM),
+            Platform(870f, 525f, 220f, 16f, isOneWay = true, kind = PlatformKind.ONE_WAY_PLATFORM),
+            Platform(510f, 420f, 260f, 16f, isOneWay = true, kind = PlatformKind.ONE_WAY_PLATFORM),
+            Platform(240f, 320f, 180f, 22f, isOneWay = false, kind = PlatformKind.SOLID_PLATFORM),
+            Platform(860f, 320f, 180f, 22f, isOneWay = false, kind = PlatformKind.SOLID_PLATFORM)
+        )
+
+        val boss = Enemy.createBoss(x = 870f, surfaceY = FLOOR_Y)
+
+        val cloneCapsule = CloneCapsule(
+            x = 84f,
+            y = FLOOR_Y - 116f,
+            width = 76f,
+            height = 116f
+        )
+
+        val escapePod = EscapePod(
+            x = w - WALL_THICKNESS - 108f,
+            y = FLOOR_Y - 136f,
+            width = 96f,
+            height = 136f,
+            isActive = false
+        )
+
+        return Room(
+            sectorNumber = 4,
+            totalSectors = TOTAL_SECTORS,
+            name = "Рятувальний шлюз",
+            width = w,
+            height = h,
+            spawnX = 110f,
+            spawnY = FLOOR_Y - 64f,
+            platforms = platforms,
+            hazards = emptyList(),
+            initialEnemies = listOf(boss),
+            cloneCapsule = cloneCapsule,
+            exitGate = null,
+            escapePod = escapePod
         )
     }
 
@@ -210,7 +272,7 @@ object RoomFactory {
         )
     }
 
-    private fun buildRoom(
+    private fun buildStandardRoom(
         sectorNumber: Int,
         name: String,
         platforms: List<Platform>,
@@ -247,7 +309,8 @@ object RoomFactory {
             hazards = hazards,
             initialEnemies = enemies,
             cloneCapsule = cloneCapsule,
-            exitGate = exitGate
+            exitGate = exitGate,
+            escapePod = null
         )
     }
 }

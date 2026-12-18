@@ -6,13 +6,18 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.example.mygame.model.BossAction
 import com.example.mygame.engine.ControlButton
 import com.example.mygame.engine.ControlButtonLayout
+import com.example.mygame.engine.GamePhase
 import com.example.mygame.engine.GameState
 import com.example.mygame.engine.InputState
+import com.example.mygame.engine.MenuButtonLayout
+import com.example.mygame.engine.UiAction
 import com.example.mygame.model.CloneCapsule
 import com.example.mygame.model.Enemy
 import com.example.mygame.model.EnemyType
+import com.example.mygame.model.EscapePod
 import com.example.mygame.model.ExitGate
 import com.example.mygame.model.FacingDirection
 import com.example.mygame.model.Hazard
@@ -36,17 +41,15 @@ data class SafeInsets(
 
 /**
  * Pure rendering layer completely decoupled from physics/simulation.
- * Draws the world in virtual coordinates (1280x720) transformed via [WorldViewport],
- * followed by screen-space HUD and multi-touch controls.
- * Structured into isolated draw methods so geometric primitives can be swapped
- * for 2D sprites in later iterations without changing gameplay code.
+ * Draws the virtual 1280x720 world, screen-space HUD (including Boss HP bar and clone mutation),
+ * touch controls (during PLAYING), and geometric UI screens for all non-playing phases.
  */
 class GameRenderer {
 
-    // Reusable drawing geometry to avoid per-frame allocations
     private val tempRect = RectF()
     private val clipRect = RectF()
     private val tempPath = Path()
+    private val wrappedLines = mutableListOf<String>()
 
     // Background & world paints
     private val outerLetterboxPaint = Paint().apply {
@@ -100,7 +103,7 @@ class GameRenderer {
         strokeWidth = 2f
     }
 
-    // Decorative room objects & gate paints
+    // Room object, gate & escape pod paints
     private val capsuleFramePaint = Paint().apply {
         color = Color.parseColor("#2D3E57")
         style = Paint.Style.FILL
@@ -151,8 +154,14 @@ class GameRenderer {
         color = Color.parseColor("#38D39F")
         style = Paint.Style.FILL
     }
+    private val podLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#8CFCE0")
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+        textSize = 18f
+    }
 
-    // Hazard paints (contrasting red-orange)
+    // Hazard paints
     private val hazardBasePaint = Paint().apply {
         color = Color.parseColor("#3D1B1F")
         style = Paint.Style.FILL
@@ -171,7 +180,7 @@ class GameRenderer {
         style = Paint.Style.FILL
     }
 
-    // Enemy paints (distinct per archetype)
+    // Enemy & Boss paints
     private val meleeBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#EB8928")
         style = Paint.Style.FILL
@@ -206,6 +215,36 @@ class GameRenderer {
         color = Color.parseColor("#FF9EAA")
         style = Paint.Style.STROKE
         strokeWidth = 2f
+    }
+    private val bossP1BodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#8F2646")
+        style = Paint.Style.FILL
+    }
+    private val bossP2BodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D9234B")
+        style = Paint.Style.FILL
+    }
+    private val bossArmorPlatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#3B1626")
+        style = Paint.Style.FILL
+    }
+    private val bossP1BorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF9F43")
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+    }
+    private val bossP2BorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFE066")
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f
+    }
+    private val bossCoreP1Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF9F43")
+        style = Paint.Style.FILL
+    }
+    private val bossCoreP2Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFF07C")
+        style = Paint.Style.FILL
     }
     private val enemyEyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFE885")
@@ -272,7 +311,7 @@ class GameRenderer {
         style = Paint.Style.FILL
     }
 
-    // Player projectile paints (cyan/white)
+    // Projectile paints
     private val playerProjGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(100, 56, 246, 255)
         style = Paint.Style.FILL
@@ -285,8 +324,6 @@ class GameRenderer {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
-
-    // Enemy projectile paints (red/orange)
     private val enemyProjGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(115, 255, 72, 42)
         style = Paint.Style.FILL
@@ -302,7 +339,7 @@ class GameRenderer {
 
     // HUD & touch control paints
     private val hudPanelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(145, 9, 15, 28)
+        color = Color.argb(150, 9, 15, 28)
         style = Paint.Style.FILL
     }
     private val hudPanelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -311,11 +348,19 @@ class GameRenderer {
         strokeWidth = 2f
     }
     private val hpBarBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(180, 28, 36, 52)
+        color = Color.argb(185, 28, 36, 52)
         style = Paint.Style.FILL
     }
     private val hpBarFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E54858")
+        style = Paint.Style.FILL
+    }
+    private val bossBarFillP1Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D94263")
+        style = Paint.Style.FILL
+    }
+    private val bossBarFillP2Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF5E3A")
         style = Paint.Style.FILL
     }
     private val hudTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -333,8 +378,18 @@ class GameRenderer {
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
     }
+    private val hudClonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#8CD6F0")
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+        textAlign = Paint.Align.LEFT
+    }
     private val hudValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val bossTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFE4EA")
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
@@ -381,19 +436,87 @@ class GameRenderer {
         textAlign = Paint.Align.CENTER
     }
 
-    // Pause overlay paints
-    private val pauseScrimPaint = Paint().apply {
-        color = Color.argb(155, 5, 9, 18)
+    // Full-screen overlay & menu UI paints
+    private val darkScrimPaint = Paint().apply {
+        color = Color.argb(195, 5, 9, 18)
         style = Paint.Style.FILL
     }
-    private val pauseTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val pauseScrimPaint = Paint().apply {
+        color = Color.argb(168, 5, 9, 18)
+        style = Paint.Style.FILL
+    }
+    private val deathScrimPaint = Paint().apply {
+        color = Color.argb(205, 22, 6, 12)
+        style = Paint.Style.FILL
+    }
+    private val victoryScrimPaint = Paint().apply {
+        color = Color.argb(205, 5, 22, 20)
+        style = Paint.Style.FILL
+    }
+    private val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 15, 24, 42)
+        style = Paint.Style.FILL
+    }
+    private val cardPressedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 28, 62, 86)
+        style = Paint.Style.FILL
+    }
+    private val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#5478A4")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.8f
+    }
+    private val cardHighlightBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4CE0D2")
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+    }
+    private val cardDividerPaint = Paint().apply {
+        color = Color.parseColor("#2A4160")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val menuPrimaryBtnFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(225, 22, 64, 86)
+        style = Paint.Style.FILL
+    }
+    private val menuPrimaryBtnPressedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(240, 48, 134, 158)
+        style = Paint.Style.FILL
+    }
+    private val menuPrimaryBtnBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4CE0D2")
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    private val screenTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    private val pauseHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#9BB7D6")
+    private val screenAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4CE0D2")
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val screenSubtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#A8C2DF")
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    private val cardTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val cardBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#C7DCF2")
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    private val menuBtnTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
 
@@ -402,10 +525,11 @@ class GameRenderer {
         state: GameState,
         viewport: WorldViewport,
         buttonLayouts: List<ControlButtonLayout>,
+        menuLayouts: List<MenuButtonLayout>,
         input: InputState,
         insets: SafeInsets
     ) {
-        // 1. Clear full screen (letterbox bars outside 16:9 viewport)
+        // 1. Clear full screen
         canvas.drawRect(
             0f,
             0f,
@@ -414,7 +538,7 @@ class GameRenderer {
             outerLetterboxPaint
         )
 
-        // 2. Render virtual 1280x720 game world with preserved aspect ratio
+        // 2. Render virtual 1280x720 game world
         canvas.save()
         clipRect.set(
             viewport.contentLeft,
@@ -428,7 +552,8 @@ class GameRenderer {
 
         drawRoomBackground(canvas, state.room)
         drawCloneCapsule(canvas, state.room.cloneCapsule, state.elapsedTime)
-        drawExitGate(canvas, state.room.exitGate, state.elapsedTime)
+        state.room.exitGate?.let { drawExitGate(canvas, it, state.elapsedTime) }
+        state.room.escapePod?.let { drawEscapePod(canvas, it, state.elapsedTime) }
         drawPlatforms(canvas, state.room.platforms)
         drawHazards(canvas, state.room.hazards, state.elapsedTime)
         drawEnemies(canvas, state.enemies, state.elapsedTime)
@@ -437,14 +562,36 @@ class GameRenderer {
 
         canvas.restore()
 
-        // 3. Render pause scrim before HUD so pause button stays sharp on top
-        if (state.isPaused) {
-            drawPauseOverlay(canvas, viewport)
-        }
+        // 3. Render HUD / Touch controls or non-playing overlay screens
+        when (state.phase) {
+            GamePhase.PLAYING -> {
+                drawHud(canvas, state, viewport, insets)
+                state.activeBoss?.let { drawBossHpBar(canvas, it, viewport, insets) }
+                drawTouchControls(canvas, buttonLayouts, input, state.player)
+            }
 
-        // 4. Render screen-space HUD and translucent touch controls
-        drawHud(canvas, state, viewport, insets)
-        drawTouchControls(canvas, buttonLayouts, input, state.player)
+            GamePhase.START_MENU -> {
+                drawStartMenu(canvas, state, viewport, menuLayouts, input.pressedUiAction)
+            }
+
+            GamePhase.PAUSED -> {
+                drawHud(canvas, state, viewport, insets)
+                state.activeBoss?.let { drawBossHpBar(canvas, it, viewport, insets) }
+                drawPauseMenu(canvas, state, viewport, menuLayouts, input.pressedUiAction)
+            }
+
+            GamePhase.MODULE_DRAFT -> {
+                drawModuleDraftScreen(canvas, state, viewport, menuLayouts, input.pressedUiAction)
+            }
+
+            GamePhase.CLONE_REBIRTH -> {
+                drawCloneRebirthScreen(canvas, state, viewport, menuLayouts, input.pressedUiAction)
+            }
+
+            GamePhase.VICTORY -> {
+                drawVictoryScreen(canvas, state, viewport, menuLayouts, input.pressedUiAction)
+            }
+        }
     }
 
     private fun drawRoomBackground(canvas: Canvas, room: Room) {
@@ -512,19 +659,12 @@ class GameRenderer {
     private fun drawExitGate(canvas: Canvas, gate: ExitGate, elapsedTime: Float) {
         val borderPaint = if (gate.isOpen) gateBorderOpenPaint else gateBorderLockedPaint
 
-        // Outer armored bulkhead frame
         tempRect.set(gate.left, gate.top, gate.right, gate.bottom)
         canvas.drawRect(tempRect, gateFramePaint)
         canvas.drawRect(tempRect, borderPaint)
 
-        // Inner doorway
         val inset = 10f
-        tempRect.set(
-            gate.left + inset,
-            gate.top + 22f,
-            gate.right - inset,
-            gate.bottom
-        )
+        tempRect.set(gate.left + inset, gate.top + 22f, gate.right - inset, gate.bottom)
 
         if (gate.isOpen) {
             val fieldAlpha = (75 + (sin(elapsedTime * 5f) * 35f)).toInt().coerceIn(45, 130)
@@ -532,7 +672,6 @@ class GameRenderer {
             canvas.drawRect(tempRect, gateOpenFieldPaint)
             canvas.drawRect(tempRect, borderPaint)
 
-            // Clean geometric chevron ">" pointing into the open airlock
             val cx = tempRect.centerX()
             val cy = tempRect.centerY()
             val half = 12f
@@ -545,11 +684,58 @@ class GameRenderer {
             canvas.drawLine(midX, gate.top + 22f, midX, gate.bottom, borderPaint)
         }
 
-        // Top lock/unlock indicator beacon
         val statusPaint = if (gate.isOpen) gateStatusOpenPaint else gateStatusLockedPaint
         val beaconPulse = (180 + (sin(elapsedTime * 4f) * 70f)).toInt().coerceIn(110, 255)
         statusPaint.alpha = beaconPulse
         tempRect.set(gate.left + 18f, gate.top + 7f, gate.right - 18f, gate.top + 15f)
+        canvas.drawRoundRect(tempRect, 3f, 3f, statusPaint)
+        statusPaint.alpha = 255
+    }
+
+    private fun drawEscapePod(canvas: Canvas, pod: EscapePod, elapsedTime: Float) {
+        val borderPaint = if (pod.isActive) gateBorderOpenPaint else gateBorderLockedPaint
+
+        // Sleek chamfered escape capsule hull
+        val nose = 22f
+        tempPath.reset()
+        tempPath.moveTo(pod.left + nose, pod.top)
+        tempPath.lineTo(pod.right - nose, pod.top)
+        tempPath.lineTo(pod.right, pod.top + nose)
+        tempPath.lineTo(pod.right, pod.bottom)
+        tempPath.lineTo(pod.left, pod.bottom)
+        tempPath.lineTo(pod.left, pod.top + nose)
+        tempPath.close()
+
+        canvas.drawPath(tempPath, gateFramePaint)
+        canvas.drawPath(tempPath, borderPaint)
+
+        // Inner cockpit hatch
+        tempRect.set(pod.left + 14f, pod.top + 32f, pod.right - 14f, pod.bottom - 14f)
+        if (pod.isActive) {
+            val glowAlpha = (95 + (sin(elapsedTime * 5.5f) * 50f)).toInt().coerceIn(55, 165)
+            gateOpenFieldPaint.alpha = glowAlpha
+            canvas.drawRoundRect(tempRect, 8f, 8f, gateOpenFieldPaint)
+            canvas.drawRoundRect(tempRect, 8f, 8f, borderPaint)
+
+            // Upward chevron launch icon inside active pod
+            val cx = tempRect.centerX()
+            val cy = tempRect.centerY()
+            val half = 12f
+            canvas.drawLine(cx - half, cy + half * 0.4f, cx, cy - half * 0.6f, gateOpenChevronPaint)
+            canvas.drawLine(cx, cy - half * 0.6f, cx + half, cy + half * 0.4f, gateOpenChevronPaint)
+
+            // Clear label above active pod
+            canvas.drawText("КАПСУЛА", pod.centerX, pod.top - 12f, podLabelPaint)
+        } else {
+            canvas.drawRoundRect(tempRect, 8f, 8f, gateDoorPaint)
+            canvas.drawRoundRect(tempRect, 8f, 8f, borderPaint)
+        }
+
+        // Top beacon
+        val statusPaint = if (pod.isActive) gateStatusOpenPaint else gateStatusLockedPaint
+        val pulse = (180 + (sin(elapsedTime * 4.5f) * 70f)).toInt().coerceIn(110, 255)
+        statusPaint.alpha = pulse
+        tempRect.set(pod.left + 26f, pod.top + 10f, pod.right - 26f, pod.top + 18f)
         canvas.drawRoundRect(tempRect, 3f, 3f, statusPaint)
         statusPaint.alpha = 255
     }
@@ -649,14 +835,17 @@ class GameRenderer {
                 EnemyType.MELEE -> drawMeleeEnemy(canvas, enemy)
                 EnemyType.RANGED -> drawRangedEnemy(canvas, enemy, elapsedTime)
                 EnemyType.CHASER -> drawChaserEnemy(canvas, enemy)
+                EnemyType.BOSS -> drawBossEnemy(canvas, enemy, elapsedTime)
             }
 
             if (enemy.hitFlashTimer > 0f) {
                 tempRect.set(enemy.left, enemy.top, enemy.right, enemy.bottom)
-                canvas.drawRoundRect(tempRect, 5f, 5f, enemyHitFlashPaint)
+                canvas.drawRoundRect(tempRect, 6f, 6f, enemyHitFlashPaint)
             }
 
-            drawEnemyHpBar(canvas, enemy)
+            if (!enemy.isBoss) {
+                drawEnemyHpBar(canvas, enemy)
+            }
         }
     }
 
@@ -666,7 +855,6 @@ class GameRenderer {
         canvas.drawRoundRect(tempRect, 5f, 5f, meleeBodyPaint)
         canvas.drawRoundRect(tempRect, 5f, 5f, meleeBorderPaint)
 
-        // Heavy lower armor band
         canvas.drawRect(
             enemy.left + 3f,
             enemy.top + enemy.height * 0.56f,
@@ -675,7 +863,6 @@ class GameRenderer {
             meleeTrimPaint
         )
 
-        // Directional visor & front bumper prongs
         val visorW = 16f
         val visorLeft = if (isRight) enemy.right - visorW - 4f else enemy.left + 4f
         canvas.drawRect(visorLeft, enemy.top + 12f, visorLeft + visorW, enemy.top + 20f, enemyEyePaint)
@@ -689,7 +876,6 @@ class GameRenderer {
         val isRight = enemy.facing == FacingDirection.RIGHT
         val chamfer = 10f
 
-        // Distinct angular octagon/chamfered turret drone silhouette
         tempPath.reset()
         tempPath.moveTo(enemy.left + chamfer, enemy.top)
         tempPath.lineTo(enemy.right - chamfer, enemy.top)
@@ -702,23 +888,17 @@ class GameRenderer {
         tempPath.close()
 
         canvas.drawPath(tempPath, rangedBodyPaint)
-        canvas.drawPath(
-            tempPath,
-            if (enemy.isTelegraphing) telegraphRingPaint else rangedBorderPaint
-        )
+        canvas.drawPath(tempPath, if (enemy.isTelegraphing) telegraphRingPaint else rangedBorderPaint)
 
-        // Center optical core
         canvas.drawCircle(enemy.centerX, enemy.centerY, 9f, rangedCorePaint)
         canvas.drawCircle(enemy.centerX, enemy.centerY, 4.5f, enemyEyePaint)
 
-        // Directional cannon emitter
         val barrelW = 14f
         val barrelH = 8f
         val barrelLeft = if (isRight) enemy.right - 2f else enemy.left - barrelW + 2f
         val barrelTop = enemy.centerY - barrelH * 0.5f
         canvas.drawRect(barrelLeft, barrelTop, barrelLeft + barrelW, barrelTop + barrelH, rangedBorderPaint)
 
-        // ~0.3s pre-shot telegraph glow
         if (enemy.isTelegraphing) {
             val tipX = if (isRight) barrelLeft + barrelW else barrelLeft
             val tipY = enemy.centerY
@@ -732,7 +912,6 @@ class GameRenderer {
     private fun drawChaserEnemy(canvas: Canvas, enemy: Enemy) {
         val isRight = enemy.facing == FacingDirection.RIGHT
 
-        // Compact sleek wedge-shaped hunter silhouette
         tempPath.reset()
         if (isRight) {
             tempPath.moveTo(enemy.left, enemy.bottom)
@@ -752,9 +931,76 @@ class GameRenderer {
         canvas.drawPath(tempPath, chaserBodyPaint)
         canvas.drawPath(tempPath, chaserBorderPaint)
 
-        // Glowing eye dot on the front edge
         val eyeX = if (isRight) enemy.right - 10f else enemy.left + 10f
         canvas.drawCircle(eyeX, enemy.top + 13f, 3.5f, enemyEyePaint)
+    }
+
+    private fun drawBossEnemy(canvas: Canvas, boss: Enemy, elapsedTime: Float) {
+        val isRight = boss.facing == FacingDirection.RIGHT
+        val isPhase2 = boss.bossPhase >= 2
+
+        val bodyPaint = if (isPhase2) bossP2BodyPaint else bossP1BodyPaint
+        val borderPaint = if (isPhase2) bossP2BorderPaint else bossP1BorderPaint
+        val corePaint = if (isPhase2) bossCoreP2Paint else bossCoreP1Paint
+
+        // Heavy chamfered guardian hull
+        val chamfer = 14f
+        tempPath.reset()
+        tempPath.moveTo(boss.left + chamfer, boss.top)
+        tempPath.lineTo(boss.right - chamfer, boss.top)
+        tempPath.lineTo(boss.right, boss.top + chamfer)
+        tempPath.lineTo(boss.right, boss.bottom - 8f)
+        tempPath.lineTo(boss.right - 8f, boss.bottom)
+        tempPath.lineTo(boss.left + 8f, boss.bottom)
+        tempPath.lineTo(boss.left, boss.bottom - 8f)
+        tempPath.lineTo(boss.left, boss.top + chamfer)
+        tempPath.close()
+
+        canvas.drawPath(tempPath, bodyPaint)
+        canvas.drawPath(tempPath, borderPaint)
+
+        // Armored chest plate & shoulder blocks
+        canvas.drawRect(
+            boss.left + 8f,
+            boss.top + 48f,
+            boss.right - 8f,
+            boss.bottom - 10f,
+            bossArmorPlatePaint
+        )
+
+        // Pulsing reactor core (brighter & faster pulse in Phase 2)
+        val coreRadius = if (isPhase2) 13f + sin(elapsedTime * 14f) * 2.5f else 11f
+        canvas.drawCircle(boss.centerX, boss.top + 66f, coreRadius, corePaint)
+
+        // Heavy directional visor
+        val visorW = 34f
+        val visorLeft = if (isRight) boss.right - visorW - 8f else boss.left + 8f
+        tempRect.set(visorLeft, boss.top + 18f, visorLeft + visorW, boss.top + 30f)
+        canvas.drawRoundRect(tempRect, 3f, 3f, enemyEyePaint)
+
+        // Heavy arm cannon
+        val barrelW = 20f
+        val barrelH = 14f
+        val barrelLeft = if (isRight) boss.right - 4f else boss.left - barrelW + 4f
+        val barrelTop = boss.centerY - barrelH * 0.5f
+        canvas.drawRect(barrelLeft, barrelTop, barrelLeft + barrelW, barrelTop + barrelH, borderPaint)
+
+        // Clear telegraph cues for burst vs dash
+        if (boss.isTelegraphing) {
+            if (boss.bossAction == BossAction.TELEGRAPH_DASH) {
+                val warnX = if (isRight) boss.right + 14f else boss.left - 14f
+                val dir = if (isRight) 1f else -1f
+                val cy = boss.centerY
+                canvas.drawLine(warnX - dir * 8f, cy - 18f, warnX + dir * 10f, cy, telegraphRingPaint)
+                canvas.drawLine(warnX + dir * 10f, cy, warnX - dir * 8f, cy + 18f, telegraphRingPaint)
+            } else {
+                val tipX = if (isRight) barrelLeft + barrelW else barrelLeft
+                val tipY = boss.centerY
+                val pulseR = 11f + sin(elapsedTime * 38f) * 3.5f
+                canvas.drawCircle(tipX, tipY, 7f, telegraphFillPaint)
+                canvas.drawCircle(tipX, tipY, pulseR, telegraphRingPaint)
+            }
+        }
     }
 
     private fun drawEnemyHpBar(canvas: Canvas, enemy: Enemy) {
@@ -771,7 +1017,6 @@ class GameRenderer {
     }
 
     private fun drawPlayer(canvas: Canvas, player: Player) {
-        // 1. Dash afterimage trail
         val ghosts = player.dashGhosts
         for (i in ghosts.indices) {
             val g = ghosts[i]
@@ -781,12 +1026,10 @@ class GameRenderer {
         }
         dashGhostPaint.alpha = 255
 
-        // Rapid blink during post-damage i-frames (outside dash)
         val blinkDim = !player.isDashing &&
             player.isHurtInvulnerable &&
             ((player.hurtInvulnTimer * 18f).toInt() % 2 == 0)
 
-        // 2. Main silhouette
         tempRect.set(player.left, player.top, player.right, player.bottom)
         val bodyPaint = if (player.isDashing) playerDashBodyPaint else playerBodyPaint
         val prevBodyAlpha = bodyPaint.alpha
@@ -796,7 +1039,6 @@ class GameRenderer {
         canvas.drawRoundRect(tempRect, 6f, 6f, bodyPaint)
         bodyPaint.alpha = prevBodyAlpha
 
-        // Subtle torso trim band
         playerSuitTrimPaint.alpha = if (blinkDim) 85 else 255
         canvas.drawRect(
             player.left + 4f,
@@ -807,7 +1049,6 @@ class GameRenderer {
         )
         playerSuitTrimPaint.alpha = 255
 
-        // 3. Directional visor & weapon emitter
         val isRight = player.facing == FacingDirection.RIGHT
         val visorWidth = 18f
         val visorHeight = 10f
@@ -831,13 +1072,11 @@ class GameRenderer {
             canvas.drawRect(flashX, flashY, flashX + flashSize, flashY + flashSize, muzzleFlashPaint)
         }
 
-        // Brief red hit flash when taking damage
         if (player.hitFlashTimer > 0f) {
             tempRect.set(player.left, player.top, player.right, player.bottom)
             canvas.drawRoundRect(tempRect, 6f, 6f, playerHurtFlashPaint)
         }
 
-        // Bright white outline during dash invulnerability window
         if (player.isDashing) {
             tempRect.set(player.left - 1.5f, player.top - 1.5f, player.right + 1.5f, player.bottom + 1.5f)
             canvas.drawRoundRect(tempRect, 7f, 7f, playerInvulnOutlinePaint)
@@ -873,21 +1112,19 @@ class GameRenderer {
         val marginLeft = max(insets.left.toFloat(), viewport.screenWidth * 0.025f) + unit * 0.22f
         val marginTop = max(insets.top.toFloat(), viewport.screenHeight * 0.028f) + unit * 0.12f
 
-        val panelW = unit * 3.15f
-        val panelH = unit * 0.90f
+        val panelW = unit * 3.30f
+        val panelH = unit * 1.12f
         val radius = unit * 0.12f
 
-        // Minimalist translucent top-left status box
         tempRect.set(marginLeft, marginTop, marginLeft + panelW, marginTop + panelH)
         canvas.drawRoundRect(tempRect, radius, radius, hudPanelBgPaint)
         canvas.drawRoundRect(tempRect, radius, radius, hudPanelBorderPaint)
 
-        val pad = unit * 0.13f
-        val topTextSize = unit * 0.19f
+        val pad = unit * 0.12f
+        val topTextSize = unit * 0.185f
         hudTitlePaint.textSize = topTextSize
         val topBaseline = marginTop + pad + topTextSize * 0.85f
 
-        // Sector indicator: "ВІДСІК X/3"
         canvas.drawText(
             "ВІДСІК ${state.room.sectorNumber}/${state.room.totalSectors}",
             marginLeft + pad,
@@ -895,7 +1132,6 @@ class GameRenderer {
             hudTitlePaint
         )
 
-        // Remaining enemies counter: "ВОРОГИ: N"
         val enemyCount = state.enemies.size
         val countPaint = if (enemyCount == 0) hudClearedPaint else hudEnemyCountPaint
         countPaint.textSize = topTextSize
@@ -906,9 +1142,9 @@ class GameRenderer {
             countPaint
         )
 
-        // Real HP bar + "currentHp / maxHp"
-        val barTop = marginTop + panelH * 0.50f
-        val barBottom = marginTop + panelH - pad
+        // HP bar
+        val barTop = marginTop + panelH * 0.38f
+        val barBottom = marginTop + panelH * 0.67f
         val barLeft = marginLeft + pad
         val barRight = marginLeft + panelW - pad
         val barRadius = (barBottom - barTop) * 0.25f
@@ -927,7 +1163,7 @@ class GameRenderer {
             canvas.drawRoundRect(tempRect, barRadius, barRadius, hpBarFillPaint)
         }
 
-        hudValuePaint.textSize = (barBottom - barTop) * 0.68f
+        hudValuePaint.textSize = (barBottom - barTop) * 0.66f
         val textBaseline = (barTop + barBottom) * 0.5f - (hudValuePaint.descent() + hudValuePaint.ascent()) * 0.5f
         canvas.drawText(
             "${state.player.hp} / ${state.player.maxHp}",
@@ -935,6 +1171,65 @@ class GameRenderer {
             textBaseline,
             hudValuePaint
         )
+
+        // Compact clone & active mutation row
+        hudClonePaint.textSize = unit * 0.155f
+        val cloneBaseline = marginTop + panelH - pad * 0.72f
+        canvas.drawText(
+            "КЛОН #${state.cloneNumber} | ${state.activeMutation.title}",
+            marginLeft + pad,
+            cloneBaseline,
+            hudClonePaint
+        )
+    }
+
+    private fun drawBossHpBar(
+        canvas: Canvas,
+        boss: Enemy,
+        viewport: WorldViewport,
+        insets: SafeInsets
+    ) {
+        val unit = min(viewport.screenWidth * 0.088f, viewport.screenHeight * 0.165f)
+        val marginTop = max(insets.top.toFloat(), viewport.screenHeight * 0.028f) + unit * 0.12f
+
+        val barW = min(viewport.screenWidth * 0.36f, unit * 4.4f)
+        val panelH = unit * 0.76f
+        val left = viewport.screenWidth * 0.5f - barW * 0.5f
+        val right = left + barW
+        val radius = unit * 0.10f
+
+        tempRect.set(left, marginTop, right, marginTop + panelH)
+        canvas.drawRoundRect(tempRect, radius, radius, hudPanelBgPaint)
+        canvas.drawRoundRect(
+            tempRect,
+            radius,
+            radius,
+            if (boss.bossPhase >= 2) bossP2BorderPaint else hudPanelBorderPaint
+        )
+
+        val pad = unit * 0.10f
+        bossTitlePaint.textSize = unit * 0.18f
+        val label = if (boss.bossPhase >= 2) "ВАРТОВИЙ ШЛЮЗУ  [ФАЗА 2]" else "ВАРТОВИЙ ШЛЮЗУ"
+        canvas.drawText(label, viewport.screenWidth * 0.5f, marginTop + pad + bossTitlePaint.textSize * 0.85f, bossTitlePaint)
+
+        val fillTop = marginTop + panelH * 0.54f
+        val fillBottom = marginTop + panelH - pad
+        val fillLeft = left + pad
+        val fillRightMax = right - pad
+
+        tempRect.set(fillLeft, fillTop, fillRightMax, fillBottom)
+        canvas.drawRoundRect(tempRect, 4f, 4f, hpBarBgPaint)
+
+        val fillRight = fillLeft + (fillRightMax - fillLeft) * boss.hpRatio
+        if (fillRight > fillLeft) {
+            tempRect.set(fillLeft, fillTop, fillRight, fillBottom)
+            canvas.drawRoundRect(
+                tempRect,
+                4f,
+                4f,
+                if (boss.bossPhase >= 2) bossBarFillP2Paint else bossBarFillP1Paint
+            )
+        }
     }
 
     private fun drawTouchControls(
@@ -1000,16 +1295,339 @@ class GameRenderer {
         }
     }
 
-    private fun drawPauseOverlay(canvas: Canvas, viewport: WorldViewport) {
+    private fun drawStartMenu(
+        canvas: Canvas,
+        state: GameState,
+        viewport: WorldViewport,
+        menuLayouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?
+    ) {
         val w = viewport.screenWidth.toFloat()
         val h = viewport.screenHeight.toFloat()
+        val cx = w * 0.5f
+        val unit = min(w * 0.088f, h * 0.165f)
+
+        canvas.drawRect(0f, 0f, w, h, darkScrimPaint)
+
+        screenTitlePaint.color = Color.WHITE
+        screenTitlePaint.textSize = unit * 0.62f
+        canvas.drawText("CLONE ESCAPE", cx, h * 0.25f, screenTitlePaint)
+
+        screenAccentPaint.color = Color.parseColor("#4CE0D2")
+        screenAccentPaint.textSize = unit * 0.20f
+        canvas.drawText("2D ACTION ROGUELIKE", cx, h * 0.32f, screenAccentPaint)
+
+        // Clone & starting mutation summary box
+        val infoW = min(w * 0.56f, unit * 6.4f)
+        val infoH = h * 0.22f
+        val infoTop = h * 0.38f
+        tempRect.set(cx - infoW * 0.5f, infoTop, cx + infoW * 0.5f, infoTop + infoH)
+        canvas.drawRoundRect(tempRect, 14f, 14f, cardFillPaint)
+        canvas.drawRoundRect(tempRect, 14f, 14f, cardBorderPaint)
+
+        cardTitlePaint.textSize = unit * 0.24f
+        canvas.drawText(
+            "КЛОН #${state.cloneNumber}  |  ${state.activeMutation.title}",
+            cx,
+            infoTop + infoH * 0.42f,
+            cardTitlePaint
+        )
+
+        cardBodyPaint.textSize = unit * 0.20f
+        canvas.drawText(
+            state.activeMutation.description,
+            cx,
+            infoTop + infoH * 0.74f,
+            cardBodyPaint
+        )
+
+        drawMenuButtons(canvas, menuLayouts, pressedAction, unit)
+    }
+
+    private fun drawPauseMenu(
+        canvas: Canvas,
+        state: GameState,
+        viewport: WorldViewport,
+        menuLayouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?
+    ) {
+        val w = viewport.screenWidth.toFloat()
+        val h = viewport.screenHeight.toFloat()
+        val cx = w * 0.5f
+        val unit = min(w * 0.088f, h * 0.165f)
+
         canvas.drawRect(0f, 0f, w, h, pauseScrimPaint)
 
-        val unit = min(w * 0.088f, h * 0.165f)
-        pauseTitlePaint.textSize = unit * 0.52f
-        pauseHintPaint.textSize = unit * 0.21f
+        screenTitlePaint.color = Color.WHITE
+        screenTitlePaint.textSize = unit * 0.54f
+        canvas.drawText("ПАУЗА", cx, h * 0.28f, screenTitlePaint)
 
-        canvas.drawText("ПАУЗА", w * 0.5f, h * 0.48f, pauseTitlePaint)
-        canvas.drawText("Натисніть || щоб продовжити", w * 0.5f, h * 0.48f + unit * 0.42f, pauseHintPaint)
+        screenSubtitlePaint.textSize = unit * 0.21f
+        canvas.drawText(
+            "ВІДСІК ${state.room.sectorNumber}/${state.room.totalSectors}  |  КЛОН #${state.cloneNumber} (${state.activeMutation.title})",
+            cx,
+            h * 0.36f,
+            screenSubtitlePaint
+        )
+
+        drawMenuButtons(canvas, menuLayouts, pressedAction, unit)
+    }
+
+    private fun drawModuleDraftScreen(
+        canvas: Canvas,
+        state: GameState,
+        viewport: WorldViewport,
+        menuLayouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?
+    ) {
+        val w = viewport.screenWidth.toFloat()
+        val h = viewport.screenHeight.toFloat()
+        val cx = w * 0.5f
+        val unit = min(w * 0.088f, h * 0.165f)
+
+        canvas.drawRect(0f, 0f, w, h, darkScrimPaint)
+
+        screenAccentPaint.color = Color.parseColor("#38D39F")
+        screenAccentPaint.textSize = unit * 0.22f
+        canvas.drawText("ВІДСІК ${state.room.sectorNumber} ЗАЧИЩЕНО", cx, h * 0.14f, screenAccentPaint)
+
+        screenTitlePaint.color = Color.WHITE
+        screenTitlePaint.textSize = unit * 0.38f
+        canvas.drawText("ОБЕРІТЬ МОДУЛЬ ПІДСИЛЕННЯ", cx, h * 0.24f, screenTitlePaint)
+
+        val options = state.draftOptions
+        for (i in menuLayouts.indices) {
+            val zone = menuLayouts[i]
+            val module = options.getOrNull(i) ?: continue
+            val rect = zone.bounds
+            val isPressed = pressedAction == zone.action
+            val corner = 16f
+
+            canvas.drawRoundRect(
+                rect,
+                corner,
+                corner,
+                if (isPressed) cardPressedFillPaint else cardFillPaint
+            )
+            canvas.drawRoundRect(
+                rect,
+                corner,
+                corner,
+                if (isPressed) cardHighlightBorderPaint else cardBorderPaint
+            )
+
+            // Header badge
+            screenAccentPaint.color = Color.parseColor("#4CE0D2")
+            screenAccentPaint.textSize = unit * 0.17f
+            canvas.drawText("МОДУЛЬ ${i + 1}", rect.centerX(), rect.top + rect.height() * 0.16f, screenAccentPaint)
+
+            // Module title (wrapped if needed)
+            cardTitlePaint.textSize = unit * 0.24f
+            drawWrappedCenteredText(
+                canvas = canvas,
+                text = module.title,
+                paint = cardTitlePaint,
+                centerX = rect.centerX(),
+                startY = rect.top + rect.height() * 0.33f,
+                maxWidth = rect.width() * 0.84f,
+                lineHeight = unit * 0.29f
+            )
+
+            // Horizontal divider
+            val divY = rect.top + rect.height() * 0.50f
+            canvas.drawLine(rect.left + rect.width() * 0.12f, divY, rect.right - rect.width() * 0.12f, divY, cardDividerPaint)
+
+            // Effect description (wrapped cleanly)
+            cardBodyPaint.textSize = unit * 0.20f
+            drawWrappedCenteredText(
+                canvas = canvas,
+                text = module.description,
+                paint = cardBodyPaint,
+                centerX = rect.centerX(),
+                startY = rect.top + rect.height() * 0.64f,
+                maxWidth = rect.width() * 0.84f,
+                lineHeight = unit * 0.26f
+            )
+
+            // Bottom action hint
+            screenAccentPaint.color = if (isPressed) Color.WHITE else Color.parseColor("#7CE8DE")
+            screenAccentPaint.textSize = unit * 0.17f
+            canvas.drawText("ОБРАТИ", rect.centerX(), rect.bottom - rect.height() * 0.09f, screenAccentPaint)
+        }
+    }
+
+    private fun drawCloneRebirthScreen(
+        canvas: Canvas,
+        state: GameState,
+        viewport: WorldViewport,
+        menuLayouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?
+    ) {
+        val w = viewport.screenWidth.toFloat()
+        val h = viewport.screenHeight.toFloat()
+        val cx = w * 0.5f
+        val unit = min(w * 0.088f, h * 0.165f)
+
+        canvas.drawRect(0f, 0f, w, h, deathScrimPaint)
+
+        screenTitlePaint.color = Color.parseColor("#FF5A67")
+        screenTitlePaint.textSize = unit * 0.48f
+        canvas.drawText("КЛОН #${state.cloneNumber} ЗАГИНУВ", cx, h * 0.22f, screenTitlePaint)
+
+        screenSubtitlePaint.textSize = unit * 0.21f
+        canvas.drawText(
+            "Дрони-прибиральники скинули стан відсіків. Капсула друкує нову копію.",
+            cx,
+            h * 0.31f,
+            screenSubtitlePaint
+        )
+
+        // Next clone mutation preview card
+        val boxW = min(w * 0.60f, unit * 6.8f)
+        val boxH = h * 0.26f
+        val boxTop = h * 0.38f
+        tempRect.set(cx - boxW * 0.5f, boxTop, cx + boxW * 0.5f, boxTop + boxH)
+        canvas.drawRoundRect(tempRect, 14f, 14f, cardFillPaint)
+        canvas.drawRoundRect(tempRect, 14f, 14f, cardHighlightBorderPaint)
+
+        screenAccentPaint.color = Color.parseColor("#4CE0D2")
+        screenAccentPaint.textSize = unit * 0.20f
+        canvas.drawText("НАСТУПНИЙ: КЛОН #${state.cloneNumber + 1}", cx, boxTop + boxH * 0.28f, screenAccentPaint)
+
+        cardTitlePaint.textSize = unit * 0.26f
+        canvas.drawText(state.nextMutationPreview.title, cx, boxTop + boxH * 0.57f, cardTitlePaint)
+
+        cardBodyPaint.textSize = unit * 0.20f
+        canvas.drawText(state.nextMutationPreview.description, cx, boxTop + boxH * 0.82f, cardBodyPaint)
+
+        drawMenuButtons(canvas, menuLayouts, pressedAction, unit)
+    }
+
+    private fun drawVictoryScreen(
+        canvas: Canvas,
+        state: GameState,
+        viewport: WorldViewport,
+        menuLayouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?
+    ) {
+        val w = viewport.screenWidth.toFloat()
+        val h = viewport.screenHeight.toFloat()
+        val cx = w * 0.5f
+        val unit = min(w * 0.088f, h * 0.165f)
+
+        canvas.drawRect(0f, 0f, w, h, victoryScrimPaint)
+
+        screenTitlePaint.color = Color.parseColor("#38D39F")
+        screenTitlePaint.textSize = unit * 0.52f
+        canvas.drawText("ВТЕЧА УСПІШНА", cx, h * 0.20f, screenTitlePaint)
+
+        screenSubtitlePaint.textSize = unit * 0.21f
+        canvas.drawText("Рятувальна капсула запущена. Корабель позаду.", cx, h * 0.28f, screenSubtitlePaint)
+
+        // Run summary box
+        val boxW = min(w * 0.66f, unit * 7.4f)
+        val boxH = h * 0.35f
+        val boxTop = h * 0.34f
+        tempRect.set(cx - boxW * 0.5f, boxTop, cx + boxW * 0.5f, boxTop + boxH)
+        canvas.drawRoundRect(tempRect, 14f, 14f, cardFillPaint)
+        canvas.drawRoundRect(tempRect, 14f, 14f, gateBorderOpenPaint)
+
+        cardTitlePaint.textSize = unit * 0.23f
+        canvas.drawText(
+            "КЛОН #${state.cloneNumber}  |  МУТАЦІЯ: ${state.activeMutation.title}",
+            cx,
+            boxTop + boxH * 0.25f,
+            cardTitlePaint
+        )
+
+        val divY = boxTop + boxH * 0.39f
+        canvas.drawLine(tempRect.left + 24f, divY, tempRect.right - 24f, divY, cardDividerPaint)
+
+        screenAccentPaint.color = Color.parseColor("#7CE8DE")
+        screenAccentPaint.textSize = unit * 0.18f
+        canvas.drawText("ЗІБРАНІ МОДУЛІ:", cx, boxTop + boxH * 0.56f, screenAccentPaint)
+
+        val modulesSummary = if (state.activeModules.isEmpty()) {
+            "Без модулів"
+        } else {
+            state.activeModules.joinToString(", ") { it.title }
+        }
+        cardBodyPaint.textSize = unit * 0.20f
+        drawWrappedCenteredText(
+            canvas = canvas,
+            text = modulesSummary,
+            paint = cardBodyPaint,
+            centerX = cx,
+            startY = boxTop + boxH * 0.74f,
+            maxWidth = boxW * 0.88f,
+            lineHeight = unit * 0.26f
+        )
+
+        drawMenuButtons(canvas, menuLayouts, pressedAction, unit)
+    }
+
+    private fun drawMenuButtons(
+        canvas: Canvas,
+        layouts: List<MenuButtonLayout>,
+        pressedAction: UiAction?,
+        unit: Float
+    ) {
+        for (i in layouts.indices) {
+            val btn = layouts[i]
+            val rect = btn.bounds
+            val isPressed = pressedAction == btn.action
+            val corner = rect.height() * 0.20f
+
+            canvas.drawRoundRect(
+                rect,
+                corner,
+                corner,
+                if (isPressed) menuPrimaryBtnPressedPaint else menuPrimaryBtnFillPaint
+            )
+            canvas.drawRoundRect(
+                rect,
+                corner,
+                corner,
+                if (isPressed) buttonActiveStrokePaint else menuPrimaryBtnBorderPaint
+            )
+
+            menuBtnTextPaint.textSize = min(rect.height() * 0.36f, unit * 0.24f)
+            val baseline = rect.centerY() - (menuBtnTextPaint.descent() + menuBtnTextPaint.ascent()) * 0.5f
+            canvas.drawText(btn.label, rect.centerX(), baseline, menuBtnTextPaint)
+        }
+    }
+
+    private fun drawWrappedCenteredText(
+        canvas: Canvas,
+        text: String,
+        paint: Paint,
+        centerX: Float,
+        startY: Float,
+        maxWidth: Float,
+        lineHeight: Float
+    ) {
+        wrappedLines.clear()
+        val words = text.split(" ")
+        var currentLine = ""
+
+        for (i in words.indices) {
+            val word = words[i]
+            val candidate = if (currentLine.isEmpty()) word else "$currentLine $word"
+            if (paint.measureText(candidate) <= maxWidth || currentLine.isEmpty()) {
+                currentLine = candidate
+            } else {
+                wrappedLines.add(currentLine)
+                currentLine = word
+            }
+        }
+        if (currentLine.isNotEmpty()) {
+            wrappedLines.add(currentLine)
+        }
+
+        var y = startY
+        for (i in wrappedLines.indices) {
+            canvas.drawText(wrappedLines[i], centerX, y, paint)
+            y += lineHeight
+        }
     }
 }

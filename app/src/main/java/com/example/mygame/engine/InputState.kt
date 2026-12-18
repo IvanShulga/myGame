@@ -10,8 +10,19 @@ enum class ControlButton {
     PAUSE
 }
 
+enum class UiAction {
+    START_RUN,
+    RESUME_GAME,
+    RESTART_RUN,
+    SELECT_MODULE_0,
+    SELECT_MODULE_1,
+    SELECT_MODULE_2,
+    SPAWN_NEW_CLONE,
+    NEW_RUN_AFTER_VICTORY
+}
+
 /**
- * Immutable per-frame snapshot of touch controls polled by the game loop.
+ * Immutable per-frame snapshot of gameplay controls and menu UI actions polled by the game loop.
  */
 data class InputState(
     val moveLeft: Boolean = false,
@@ -25,7 +36,9 @@ data class InputState(
     val attackHeld: Boolean = false,
     val attackJustPressed: Boolean = false,
     val pauseHeld: Boolean = false,
-    val pauseJustPressed: Boolean = false
+    val pauseJustPressed: Boolean = false,
+    val uiAction: UiAction? = null,
+    val pressedUiAction: UiAction? = null
 ) {
     val moveAxis: Float
         get() = (if (moveRight) 1f else 0f) - (if (moveLeft) 1f else 0f)
