@@ -34,6 +34,9 @@ data class PlayerStats(
     var attackCooldown: Float = 0.25f,
     var projectileSpeed: Float = 960f,
     var projectileDamage: Int = 20,
+    var hurtInvulnerabilityDuration: Float = 0.80f,
+    var knockbackVx: Float = 320f,
+    var knockbackVy: Float = -260f,
     var maxHp: Int = 100
 )
 
@@ -63,7 +66,10 @@ class Player(
     var dashCooldownTimer: Float = 0f
     var dashDirection: Float = 1f
     var dashTrailTimer: Float = 0f
-    var isInvulnerable: Boolean = false
+
+    var hurtInvulnTimer: Float = 0f
+    var hitFlashTimer: Float = 0f
+    var knockbackTimer: Float = 0f
 
     var attackCooldownTimer: Float = 0f
     var muzzleFlashTimer: Float = 0f
@@ -74,6 +80,12 @@ class Player(
     override val top: Float get() = y
     override val right: Float get() = x + width
     override val bottom: Float get() = y + height
+
+    val isInvulnerable: Boolean
+        get() = isDashing || hurtInvulnTimer > 0f
+
+    val isHurtInvulnerable: Boolean
+        get() = hurtInvulnTimer > 0f
 
     val canDash: Boolean
         get() = !isDashing && dashCooldownTimer <= 0f
@@ -91,13 +103,15 @@ class Player(
             1f - (dashCooldownTimer / stats.dashCooldown).coerceIn(0f, 1f)
         }
 
-    fun resetAt(spawnX: Float, spawnY: Float) {
+    /**
+     * Reposition player at the entrance of a new sector while preserving current HP.
+     */
+    fun resetForNewSector(spawnX: Float, spawnY: Float) {
         x = spawnX
         y = spawnY
         vx = 0f
         vy = 0f
         facing = FacingDirection.RIGHT
-        hp = stats.maxHp
         isGrounded = false
         standingOnOneWay = false
         coyoteTimer = 0f
@@ -108,9 +122,19 @@ class Player(
         dashCooldownTimer = 0f
         dashDirection = 1f
         dashTrailTimer = 0f
-        isInvulnerable = false
+        hitFlashTimer = 0f
+        knockbackTimer = 0f
         attackCooldownTimer = 0f
         muzzleFlashTimer = 0f
         dashGhosts.clear()
+    }
+
+    /**
+     * Full reset for starting a brand new run (restores full HP and clears i-frames).
+     */
+    fun resetAt(spawnX: Float, spawnY: Float) {
+        resetForNewSector(spawnX, spawnY)
+        hp = stats.maxHp
+        hurtInvulnTimer = 0f
     }
 }
